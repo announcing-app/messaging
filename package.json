@@ -9,16 +9,17 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "dev": "vite dev",
     "build": "vite build",
-    "preview": "vite preview",
-    "gen": "cf workers types && paraglide-js compile --project ./project.inlang --outdir ./src/client/paraglide --strategy localStorage preferredLanguage baseLocale",
-    "lint": "eslint .",
-    "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
-    "test": "vitest run",
-    "e2e": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm e2e",
-    "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install --only-shell chromium"
+    "db:local": "CF_SEND_TELEMETRY=false cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local",
+    "dev": "pnpm db:local && vite dev",
+    "e2e": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
+    "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install --only-shell chromium",
+    "gen": "CF_SEND_TELEMETRY=false cf workers types && paraglide-js compile --project ./project.inlang --outdir ./src/client/paraglide --strategy localStorage preferredLanguage baseLocale",
+    "lint": "eslint .",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.2.1",

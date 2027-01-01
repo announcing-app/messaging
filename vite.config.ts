@@ -4,7 +4,10 @@ import { paraglideVitePlugin } from '@inlang/paraglide-js'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 
-const persistState = process.env.LOCAL_STATE !== 'memory'
+const stateDir = process.env.LOCAL_STATE_DIR
+const persistState = stateDir
+  ? { path: stateDir }
+  : true
 
 export default defineConfig({
   plugins: [

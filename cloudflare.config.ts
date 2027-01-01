@@ -1,8 +1,7 @@
 import process from 'node:process'
 import { bindings, defineConfig, exports, triggers } from 'cf/config'
+import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID } from './src/shared/local.ts'
 import * as entrypoint from './src/worker/index.ts' with { type: 'cf-worker' }
-
-const LOCAL_BASE_DOMAIN = 'app.localhost'
 
 function deployedBaseDomain(mode: string): string {
   const value = process.env.BASE_DOMAIN
@@ -36,7 +35,7 @@ export default defineConfig(({ mode }) => {
         : [],
       triggers: deployed
         ? [
-            triggers.fetch({ pattern: `*.${baseDomain}/*`, zone: baseDomain }),
+            triggers.fetch({ pattern: `*.${baseDomain}/*`, zone: process.env.ZONE_NAME ?? baseDomain }),
           ]
         : [],
       workersDev: false,
@@ -44,7 +43,9 @@ export default defineConfig(({ mode }) => {
       observability: { enabled: true },
       env: {
         BASE_DOMAIN: bindings.text(baseDomain),
-        DB: bindings.d1({ name }),
+        DB: bindings.d1(deployed
+          ? { name }
+          : { name, id: LOCAL_DATABASE_ID }),
       },
       exports: {
         Room: exports.durableObject({ storage: 'sqlite' }),
