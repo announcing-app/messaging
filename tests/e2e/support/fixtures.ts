@@ -12,6 +12,7 @@ export interface Device {
 
 export interface DeviceOptions {
   authenticator?: SoftAuthenticator | SoftAuthenticatorOptions
+  hybrid?: SoftAuthenticator[]
   locale?: string
 }
 
@@ -35,7 +36,7 @@ export const test = base.extend<Fixtures>({
         locale: options.locale ?? locale,
       })
       contexts.push(context)
-      await attachAuthenticator(context, authenticator)
+      await attachAuthenticator(context, authenticator, { hybrid: options.hybrid })
       return { context, page: await context.newPage(), authenticator }
     })
     await Promise.all(contexts.map(context => context.close()))

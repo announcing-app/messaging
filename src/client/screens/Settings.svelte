@@ -1,0 +1,214 @@
+<script lang='ts'>
+  import type { AddPasskeyOptionsResponse, PasskeysResponse } from '../../shared/api.ts'
+  import type { CreatedPasskey } from '../lib/passkey.ts'
+  import { onDestroy, onMount } from 'svelte'
+  import { PASSKEY_LIMIT } from '../../shared/api.ts'
+  import { ApiError } from '../lib/api.ts'
+  import { discardPasskey, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey } from '../lib/entry.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
+  import { createPasskey, passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
+  import { m } from '../paraglide/messages.js'
+  import Notice from './Notice.svelte'
+
+  const { roomId, onBack }: {
+    roomId: string
+    onBack: () => void
+  } = $props()
+
+  type Phase = 'ready' | 'working' | 'confirm'
+
+  interface Pending {
+    masterKey: Uint8Array<ArrayBuffer>
+    addition: AddPasskeyOptionsResponse
+    created: CreatedPasskey
+  }
+
+  const available = passkeysAvailable()
+  let phase = $state<Phase>('ready')
+  let passkeys = $state<PasskeysResponse>()
+  let message = $state<string>()
+  let added = $state(false)
+  let pending: Pending | undefined
+
+  const full = $derived(passkeys !== undefined && passkeys.count >= passkeys.limit)
+
+  function stop(notice: string | undefined) {
+    pending?.masterKey.fill(0)
+    pending = undefined
+    message = notice
+    phase = 'ready'
+  }
+
+  function apiNotice(error: ApiError): string {
+    if (error.code === 'passkey_limit')
+      return m.passkeys_limit({ limit: passkeys?.limit ?? PASSKEY_LIMIT })
+    return error.code === 'unknown_credential'
+      ? m.enter_unknown_passkey()
+      : m.error_generic()
+  }
+
+  async function finish(current: Pending, keyMaterial: ArrayBuffer) {
+    try {
+      passkeys = await finishAddition({ roomId, ...current, keyMaterial })
+      added = true
+      stop(undefined)
+    }
+    catch (error) {
+      discardPasskey(current.addition.options.rp.id, current.created)
+      stop(error instanceof ApiError
+        ? apiNotice(error)
+        : m.error_generic())
+    }
+  }
+
+  function storeUnsupported(current: Pending) {
+    discardPasskey(current.addition.options.rp.id, current.created)
+    stop(m.setup_store_unsupported())
+  }
+
+  async function confirm() {
+    const current = pending
+    if (!current)
+      return
+    message = undefined
+    phase = 'working'
+    let keyMaterial: ArrayBuffer | undefined
+    try {
+      keyMaterial = await readKeyMaterial(current.addition.options.rp.id, current.created)
+    }
+    catch (error) {
+      message = passkeyNotice(error, m.error_passkey_cancelled())
+      phase = 'confirm'
+      return
+    }
+    if (!keyMaterial)
+      return storeUnsupported(current)
+    await finish(current, keyMaterial)
+  }
+
+  async function add() {
+    message = undefined
+    added = false
+    phase = 'working'
+
+    let masterKey: Uint8Array<ArrayBuffer> | undefined
+    try {
+      masterKey = await readMasterKey(roomId, (await prepareEntry()).value)
+    }
+    catch (error) {
+      return stop(error instanceof ApiError
+        ? apiNotice(error)
+        : passkeyNotice(error, m.error_passkey_cancelled()))
+    }
+    if (!masterKey)
+      return stop(m.enter_locked())
+
+    let addition: AddPasskeyOptionsResponse
+    let created: CreatedPasskey
+    try {
+      addition = await prepareAddition()
+      created = await createPasskey(addition.options)
+    }
+    catch (error) {
+      masterKey.fill(0)
+      if (error instanceof ApiError)
+        return stop(apiNotice(error))
+      return stop(passkeyFailure(error) === 'excluded'
+        ? m.passkeys_exists()
+        : passkeyNotice(error, m.error_passkey_cancelled()))
+    }
+
+    pending = { masterKey, addition, created }
+    if (!created.prfEnabled)
+      return storeUnsupported(pending)
+    if (created.prf)
+      return await finish(pending, created.prf)
+    await confirm()
+  }
+
+  onMount(async () => {
+    try {
+      passkeys = await fetchPasskeys()
+    }
+    catch {
+      message = m.error_generic()
+    }
+  })
+
+  onDestroy(() => pending?.masterKey.fill(0))
+</script>
+
+<div class='screen' data-testid='settings' data-phase={phase}>
+  <header>
+    <button type='button' class='secondary' data-testid='settings-back' onclick={onBack}>{m.settings_back()}</button>
+    <h1>{m.settings_title()}</h1>
+  </header>
+
+  <section>
+    <h2>{m.passkeys_title()}</h2>
+    {#if phase === 'confirm'}
+      <p>{m.setup_confirm_body()}</p>
+    {:else}
+      <p>{m.passkeys_body()}</p>
+    {/if}
+    {#if passkeys}
+      <p class='count' data-testid='passkey-count'>{m.passkeys_count({ count: passkeys.count, limit: passkeys.limit })}</p>
+    {/if}
+    {#if !available}
+      <Notice>{m.error_passkeys_missing()}</Notice>
+    {:else if message}
+      <Notice>{message}</Notice>
+    {:else if added}
+      <p class='done' role='status' data-testid='passkey-added'>{m.passkeys_added()}</p>
+    {:else if full && passkeys}
+      <p data-testid='passkey-limit'>{m.passkeys_limit({ limit: passkeys.limit })}</p>
+    {/if}
+    {#if phase === 'confirm'}
+      <button type='button' data-testid='confirm-passkey' onclick={confirm}>{m.setup_confirm_button()}</button>
+    {:else}
+      <button type='button' data-testid='add-passkey' disabled={phase !== 'ready' || !available || !passkeys || full} onclick={add}>{m.passkeys_add_button()}</button>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .screen,
+  section {
+    display: grid;
+    gap: 1rem;
+  }
+
+  .screen {
+    gap: 2rem;
+  }
+
+  header {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 1.5rem;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1.125rem;
+  }
+
+  p {
+    margin: 0;
+    color: var(--color-text-muted);
+  }
+
+  .count,
+  .done {
+    color: var(--color-text);
+  }
+
+  .done {
+    font-weight: 600;
+  }
+</style>

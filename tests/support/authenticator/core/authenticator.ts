@@ -47,6 +47,8 @@ interface StoredCredential extends SoftCredential {
   order: number
 }
 
+export type Operation = 'create' | 'get'
+
 export interface PrfValues {
   first: string
   second?: string
@@ -98,9 +100,11 @@ export class SoftAuthenticator {
   readonly attachment: 'platform' | 'cross-platform'
   select: ((candidates: SoftCredential[]) => SoftCredential) | undefined
 
+  readonly operations: Operation[] = []
+
   readonly #credentials = new Map<string, StoredCredential>()
   #order = 0
-  #nextFailure: AuthenticatorErrorName | undefined
+  #nextFailure: { name: AuthenticatorErrorName, operation: Operation | undefined } | undefined
 
   constructor(options: SoftAuthenticatorOptions = {}) {
     this.prf = options.prf ?? 'full'
@@ -124,12 +128,12 @@ export class SoftAuthenticator {
     return this.#credentials.delete(id)
   }
 
-  failNext(name: AuthenticatorErrorName = 'NotAllowedError'): void {
-    this.#nextFailure = name
+  failNext(name: AuthenticatorErrorName = 'NotAllowedError', operation?: Operation): void {
+    this.#nextFailure = { name, operation }
   }
 
   async create(origin: string, options: CreationOptions): Promise<RegistrationResponseJSON> {
-    this.#consumeFailure()
+    this.#consumeFailure('create')
     const rpId = this.#resolveRpId(origin, options.rp.id)
     if (!options.pubKeyCredParams.some(param => param.type === 'public-key' && param.alg === ES256))
       throw new AuthenticatorError('NotSupportedError', 'No supported algorithm was requested')
@@ -163,6 +167,7 @@ export class SoftAuthenticator {
       order: this.#order++,
     }
     this.#credentials.set(credential.id, credential)
+    this.operations.push('create')
 
     const point = new Uint8Array(await crypto.subtle.exportKey('raw', keyPair.publicKey) as ArrayBuffer)
     const coseKey = encodeCbor(new Map<number, CborValue>([
@@ -237,23 +242,22 @@ export class SoftAuthenticator {
     }
   }
 
+  canAnswer(origin: string, options: RequestOptions): boolean {
+    return this.#candidates(this.#resolveRpId(origin, options.rpId), options).length > 0
+  }
+
   async get(origin: string, options: RequestOptions): Promise<AuthenticationResponseJSON> {
-    this.#consumeFailure()
+    this.#consumeFailure('get')
     const rpId = this.#resolveRpId(origin, options.rpId)
 
-    let candidates = [
-      ...this.#credentials.values(),
-    ].filter(credential => credential.rpId === rpId)
-    if (options.allowCredentials?.length) {
-      const allowed = new Set(options.allowCredentials.map(descriptor => descriptor.id))
-      candidates = candidates.filter(credential => allowed.has(credential.id))
-    }
+    const candidates = this.#candidates(rpId, options)
     if (candidates.length === 0)
       throw new AuthenticatorError('NotAllowedError', 'No matching credential')
-    candidates.sort((a, b) => b.order - a.order)
     const credential = this.select
       ? this.#credentials.get(this.select(candidates).id) ?? candidates[0]!
       : candidates[0]!
+
+    this.operations.push('get')
 
     const authenticatorData = concat(
       await sha256(utf8(rpId)),
@@ -296,12 +300,23 @@ export class SoftAuthenticator {
     }
   }
 
-  #consumeFailure(): void {
-    const name = this.#nextFailure
-    if (!name)
+  #candidates(rpId: string, options: RequestOptions): StoredCredential[] {
+    let candidates = [
+      ...this.#credentials.values(),
+    ].filter(credential => credential.rpId === rpId)
+    if (options.allowCredentials?.length) {
+      const allowed = new Set(options.allowCredentials.map(descriptor => descriptor.id))
+      candidates = candidates.filter(credential => allowed.has(credential.id))
+    }
+    return candidates.sort((a, b) => b.order - a.order)
+  }
+
+  #consumeFailure(operation: Operation): void {
+    const failure = this.#nextFailure
+    if (!failure || (failure.operation && failure.operation !== operation))
       return
     this.#nextFailure = undefined
-    throw new AuthenticatorError(name, 'The operation was refused')
+    throw new AuthenticatorError(failure.name, 'The operation was refused')
   }
 
   #resolveRpId(origin: string, requested: string | undefined): string {

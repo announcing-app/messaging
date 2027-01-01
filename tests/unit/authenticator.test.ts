@@ -75,6 +75,33 @@ describe('soft authenticator', () => {
     })).rejects.toMatchObject({ name: 'NotAllowedError' })
   })
 
+  it('says whether it could answer a request without using a credential', async () => {
+    const authenticator = new SoftAuthenticator()
+    const request = {
+      rpId,
+      challenge: challenge(),
+    }
+    expect(authenticator.canAnswer(origin, request)).toBe(false)
+    const created = await authenticator.create(origin, creation())
+    expect(authenticator.canAnswer(origin, request)).toBe(true)
+    expect(authenticator.canAnswer(origin, {
+      ...request,
+      allowCredentials: [
+        { type: 'public-key', id: created.id },
+      ],
+    })).toBe(true)
+    expect(authenticator.canAnswer(origin, {
+      ...request,
+      allowCredentials: [
+        {
+          type: 'public-key',
+          id: toBase64Url(randomBytes(32)),
+        },
+      ],
+    })).toBe(false)
+    expect(authenticator.operations).toEqual(['create'])
+  })
+
   it('honors the allow list', async () => {
     const authenticator = new SoftAuthenticator()
     const a = await authenticator.create(origin, creation('dXNlci0x'))
@@ -132,6 +159,21 @@ describe('soft authenticator', () => {
     authenticator.failNext()
     await expect(authenticator.create(origin, creation())).rejects.toMatchObject({ name: 'NotAllowedError' })
     await expect(authenticator.create(origin, creation())).resolves.toBeDefined()
+  })
+
+  it('can fail the next use of one operation and records what succeeded', async () => {
+    const authenticator = new SoftAuthenticator()
+    authenticator.failNext('NotAllowedError', 'get')
+    await authenticator.create(origin, creation())
+    await expect(authenticator.get(origin, {
+      rpId,
+      challenge: challenge(),
+    })).rejects.toMatchObject({ name: 'NotAllowedError' })
+    await authenticator.get(origin, {
+      rpId,
+      challenge: challenge(),
+    })
+    expect(authenticator.operations).toEqual(['create', 'get'])
   })
 
   it('rejects a relying party that the origin may not claim', async () => {
