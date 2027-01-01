@@ -49,12 +49,21 @@ The `verify` skill explains how to read failures.
 - No CSS framework. Use Svelte's scoped styles and the CSS variables in `src/client/app.css`. Design for a phone first.
 - Three TypeScript programs keep browser, Workers and Node globals apart: `tsconfig.client.json`, `tsconfig.worker.json` and `tsconfig.node.json`. Put a file where its runtime matches.
 - Do not add test-only entry points to the Worker. Tests reach inside with `runInDurableObject`, or drive the real interface.
+- The Worker handles HTTP (cookies, origin check, input validation) and calls the `Room` Durable Object over RPC. Room methods return `{ ok, value }` or `{ ok, error }` instead of throwing. Inside a method, do every `await` first and then read and write SQLite in one synchronous block, because other requests can run during an `await`.
+- A Durable Object is created only for a room listed in D1. Check the directory before calling `getByName`, so that requests to made-up subdomains do not create storage.
+
+## Keys
+
+- The passkey's PRF output and the room's master key never leave the browser. The server stores only the master key wrapped for each passkey.
+- `src/client/lib/passkey.ts` builds the JSON sent to the server by hand. Do not use `credential.toJSON()`: it includes the PRF output.
+- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts` pins them. To change one, add a new version next to the old one.
 
 ## Testing
 
 - Passkeys are exercised with the soft authenticator in `tests/support/authenticator`. `core` implements an authenticator that produces responses in the real WebAuthn wire format, including PRF. `page.ts` replaces `navigator.credentials` in the page, and `playwright.ts` connects the two. Server-side verification is never faked.
 - One `SoftAuthenticator` instance stands for one passkey store (an iCloud Keychain account, for example). Attach the same instance to two browser contexts to model synced devices, and separate instances to model devices from different ecosystems. Its `prf` option reproduces stores that return no PRF value at creation (`get-only`) or never (`none`, `absent`).
-- `tests/e2e/support/fixtures.ts` provides `device()`, which opens a browser context at a phone viewport with an authenticator attached.
+- `tests/e2e/support/fixtures.ts` provides `device()`, which opens a browser context at a phone viewport with an authenticator attached. `tests/e2e/support/flows.ts` creates rooms through the screens.
+- `tests/worker/support/client.ts` provides `Browser`, a cookie jar that calls the Worker the way a page would, and helpers that create and enter rooms with a `SoftAuthenticator`.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
 - `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server.
 

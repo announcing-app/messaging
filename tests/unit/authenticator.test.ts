@@ -134,6 +134,21 @@ describe('soft authenticator', () => {
     await expect(authenticator.create(origin, creation())).resolves.toBeDefined()
   })
 
+  it('can fail the next use of one operation and records what succeeded', async () => {
+    const authenticator = new SoftAuthenticator()
+    authenticator.failNext('NotAllowedError', 'get')
+    await authenticator.create(origin, creation())
+    await expect(authenticator.get(origin, {
+      rpId,
+      challenge: challenge(),
+    })).rejects.toMatchObject({ name: 'NotAllowedError' })
+    await authenticator.get(origin, {
+      rpId,
+      challenge: challenge(),
+    })
+    expect(authenticator.operations).toEqual(['create', 'get'])
+  })
+
   it('rejects a relying party that the origin may not claim', async () => {
     const authenticator = new SoftAuthenticator()
     await expect(authenticator.create('http://app.localhost.evil.test', creation())).rejects.toMatchObject({ name: 'SecurityError' })

@@ -1,5 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON, WebAuthnCredential } from '@simplewebauthn/server'
 import { verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server'
+import { fromBase64Url, randomToken } from '../shared/base64url.ts'
 
 export interface RelyingParty {
   id: string
@@ -7,8 +8,7 @@ export interface RelyingParty {
 }
 
 export function newChallenge(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32))
-  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  return randomToken(32)
 }
 
 export async function verifyRegistration(rp: RelyingParty, challenge: string, response: RegistrationResponseJSON) {
@@ -41,4 +41,14 @@ export async function verifyAuthentication(
   if (!result.verified)
     throw new Error('Authentication response was not verified')
   return result.authenticationInfo
+}
+
+export function challengeOf(clientDataJSON: string): string | undefined {
+  try {
+    const data: unknown = JSON.parse(new TextDecoder().decode(fromBase64Url(clientDataJSON)))
+    if (typeof data === 'object' && data !== null && 'challenge' in data && typeof data.challenge === 'string')
+      return data.challenge
+  }
+  catch {}
+  return undefined
 }
