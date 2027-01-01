@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>PRF test</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 36rem; padding: 1rem; line-height: 1.5; }
+  h1 { font-size: 1.25rem; }
+  h2 { font-size: 1rem; margin-top: 2rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0; font-size: 0.875rem; }
+  dt { opacity: 0.7; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  fieldset { border: 1px solid #8884; border-radius: 0.5rem; margin: 1rem 0; }
+  label { display: block; padding: 0.25rem 0; }
+  button { display: block; width: 100%; padding: 0.875rem; margin: 0.5rem 0; font-size: 1rem; border-radius: 0.5rem; border: 1px solid #8886; background: #0a7cff; color: #fff; }
+  button:disabled { opacity: 0.5; }
+  .entry { border: 1px solid #8884; border-radius: 0.5rem; padding: 0.75rem; margin: 0.75rem 0; }
+  .entry.error { border-color: #d33; }
+  .entry h3 { font-size: 0.875rem; margin: 0 0 0.5rem; }
+  .fingerprint { font-family: ui-monospace, monospace; font-size: 1.5rem; font-weight: 700; letter-spacing: 0.05em; }
+  input { width: 100%; box-sizing: border-box; padding: 0.5rem; font-size: 0.875rem; }
+</style>
+</head>
+<body>
+<h1>PRF test</h1>
+
+<dl id="env"></dl>
+
+<fieldset>
+  <legend>rpId</legend>
+  <div id="rpids"></div>
+</fieldset>
+
+<fieldset>
+  <legend>重複の制御</legend>
+  <label><input type="checkbox" id="fixed-user"> ID を固定して作る(同じ保存先なら置き換わるはず)</label>
+  <label><input type="checkbox" id="exclude"> この画面で作成済みのものを除外する(同じ保存先なら止まるはず)</label>
+</fieldset>
+
+<button id="create" type="button">1. パスキーを作る</button>
+<button id="get" type="button">2. パスキーで認証する</button>
+
+<h2>結果(新しい順)</h2>
+<div id="log"></div>
+
+<h2>LINE 用の試験リンク</h2>
+<input id="link" readonly>
+
+<script>
+const SALT = new TextEncoder().encode('prf-test salt v1')
+const FIXED_USER_ID = new TextEncoder().encode('prf-test fixed user')
+const CREATED_KEY = 'prf-test-created'
+
+function createdIds() {
+  try {
+    return JSON.parse(localStorage.getItem(CREATED_KEY)) || []
+  }
+  catch {
+    return []
+  }
+}
+
+function rememberCreated(buffer) {
+  localStorage.setItem(CREATED_KEY, JSON.stringify([...createdIds(), hex(buffer)]))
+}
+
+function fromHex(value) {
+  return Uint8Array.from(value.match(/.{2}/g), byte => Number.parseInt(byte, 16))
+}
+
+function hex(buffer) {
+  return Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function fingerprint(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  return hex(digest).slice(0, 16).match(/.{4}/g).join(' ')
+}
+
+function shortId(buffer) {
+  return buffer ? hex(buffer).slice(0, 12) : '(なし)'
+}
+
+function displayMode() {
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+  return standalone ? 'ホーム画面アプリ' : 'ブラウザ'
+}
+
+function addRows(dl, rows) {
+  for (const [term, value] of rows) {
+    const dt = document.createElement('dt')
+    dt.textContent = term
+    const dd = document.createElement('dd')
+    dd.textContent = value
+    dl.append(dt, dd)
+  }
+}
+
+function addEntry(title, rows, options = {}) {
+  const entry = document.createElement('div')
+  entry.className = options.error ? 'entry error' : 'entry'
+  const heading = document.createElement('h3')
+  heading.textContent = `${new Date().toLocaleTimeString('ja-JP')} ${title}`
+  entry.append(heading)
+  if (options.fingerprint) {
+    const value = document.createElement('div')
+    value.className = 'fingerprint'
+    value.textContent = options.fingerprint
+    entry.append(value)
+  }
+  const dl = document.createElement('dl')
+  addRows(dl, rows)
+  entry.append(dl)
+  document.getElementById('log').prepend(entry)
+}
+
+function selectedRpId() {
+  return document.querySelector('input[name="rpid"]:checked').value
+}
+
+function setupRpIds() {
+  const host = location.hostname
+  const labels = host.split('.')
+  const choices = [[host, 'このホスト']]
+  if (labels.length >= 3)
+    choices.push([labels.slice(1).join('.'), '親ドメイン(本番に近い構成)'])
+  const container = document.getElementById('rpids')
+  choices.forEach(([value, note], index) => {
+    const label = document.createElement('label')
+    const input = document.createElement('input')
+    input.type = 'radio'
+    input.name = 'rpid'
+    input.value = value
+    input.checked = index === 0
+    label.append(input, ` ${value} — ${note}`)
+    container.append(label)
+  })
+}
+
+async function setupEnv() {
+  const env = document.getElementById('env')
+  const ua = navigator.userAgent
+  addRows(env, [
+    ['表示', displayMode()],
+    ['ホスト', location.hostname],
+    ['# 以降', location.hash || '(なし)'],
+    ['クエリ', location.search || '(なし)'],
+    ['LINE 内ブラウザ', /\bLine\//i.test(ua) ? 'はい' : 'いいえ'],
+    ['WebAuthn', 'PublicKeyCredential' in window ? 'あり' : 'なし'],
+    ['UA', ua],
+  ])
+  if (!('PublicKeyCredential' in window))
+    return
+  if (PublicKeyCredential.getClientCapabilities) {
+    try {
+      const capabilities = await PublicKeyCredential.getClientCapabilities()
+      const keys = ['extension:prf', 'passkeyPlatformAuthenticator', 'hybridTransport', 'conditionalGet']
+      addRows(env, keys.map(key => [key, String(capabilities[key])]))
+    }
+    catch (error) {
+      addRows(env, [['getClientCapabilities', `${error.name}: ${error.message}`]])
+    }
+  }
+  else {
+    addRows(env, [['getClientCapabilities', '未対応']])
+  }
+}
+
+function commonRows(rpId, credential) {
+  return [
+    ['表示', displayMode()],
+    ['rpId', rpId],
+    ['パスキーの ID', shortId(credential.rawId)],
+    ['認証器', credential.authenticatorAttachment || '(不明)'],
+  ]
+}
+
+async function run(title, action) {
+  const buttons = document.querySelectorAll('button')
+  buttons.forEach(button => button.disabled = true)
+  try {
+    await action()
+  }
+  catch (error) {
+    addEntry(`${title}: 失敗`, [
+      ['表示', displayMode()],
+      ['rpId', selectedRpId()],
+      ['エラー', `${error.name}: ${error.message}`],
+    ], { error: true })
+  }
+  finally {
+    buttons.forEach(button => button.disabled = false)
+  }
+}
+
+document.getElementById('create').addEventListener('click', () => run('作成', async () => {
+  const rpId = selectedRpId()
+  const name = `PRF test ${new Date().toLocaleString('ja-JP')}`
+  const fixed = document.getElementById('fixed-user').checked
+  const excluded = document.getElementById('exclude').checked ? createdIds() : []
+  const credential = await navigator.credentials.create({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { id: rpId, name: 'PRF test' },
+      user: { id: fixed ? FIXED_USER_ID : crypto.getRandomValues(new Uint8Array(16)), name, displayName: name },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -257 },
+      ],
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      excludeCredentials: excluded.map(id => ({ type: 'public-key', id: fromHex(id) })),
+      extensions: { prf: { eval: { first: SALT } } },
+    },
+  })
+  rememberCreated(credential.rawId)
+  const prf = credential.getClientExtensionResults().prf
+  const output = prf && prf.results && prf.results.first
+  const transports = credential.response.getTransports ? credential.response.getTransports().join(', ') : '(不明)'
+  addEntry('作成', [
+    ...commonRows(rpId, credential),
+    ['経路', transports || '(なし)'],
+    ['パスキーの名前', name],
+    ['ID', fixed ? '固定' : 'ランダム'],
+    ['除外した数', String(excluded.length)],
+    ['prf.enabled', String(prf ? prf.enabled : undefined)],
+    ['作成時の PRF 値', output ? '返った' : '返らない(認証で確認する)'],
+  ], { fingerprint: output ? await fingerprint(output) : undefined })
+}))
+
+document.getElementById('get').addEventListener('click', () => run('認証', async () => {
+  const rpId = selectedRpId()
+  const credential = await navigator.credentials.get({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rpId,
+      userVerification: 'required',
+      allowCredentials: [],
+      extensions: { prf: { eval: { first: SALT } } },
+    },
+  })
+  const prf = credential.getClientExtensionResults().prf
+  const output = prf && prf.results && prf.results.first
+  addEntry('認証', [
+    ...commonRows(rpId, credential),
+    ['userHandle', shortId(credential.response.userHandle)],
+    ['PRF 値', output ? '返った' : '返らない'],
+  ], { fingerprint: output ? await fingerprint(output) : undefined, error: !output })
+}))
+
+setupRpIds()
+setupEnv()
+document.getElementById('link').value = `${location.origin}/?openExternalBrowser=1#fragment-test`
+</script>
+</body>
+</html>
