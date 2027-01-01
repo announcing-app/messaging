@@ -1,27 +1,34 @@
 import type { Context } from 'hono'
 import type {
   AddPasskeyOptionsResponse,
+  AdminState,
+  ApiErrorBody,
   ApiErrorCode,
   AuthFinishResponse,
   AuthOptionsResponse,
   CreateRoomResponse,
+  InviteFinishResponse,
+  InviteOpenResponse,
+  InvitePeekResponse,
+  PassesResponse,
   PasskeysResponse,
   SetupFinishResponse,
   SetupOptionsResponse,
   SiteResponse,
 } from '../shared/api.ts'
-import type { RoomError } from './room/index.ts'
+import type { Result, Room } from './room/index.ts'
 import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { getCookie, setCookie } from 'hono/cookie'
-import { normalizeRoomName } from '../shared/api.ts'
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { normalizeRoomName, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
+import { isUserId } from '../shared/handle.ts'
 import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
 import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
 import { describeDevice } from './device.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
-import { isObject, parseAuthentication, parseRegistration, parseToken, parseWrappedKey } from './validate.ts'
+import { isObject, parseAuthentication, parseRegistration, parseSealed, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
 
@@ -71,6 +78,14 @@ async function bodyOf(c: Ctx): Promise<Record<string, unknown> | undefined> {
   catch {
     return undefined
   }
+}
+
+function clearPass(c: Ctx): void {
+  deleteCookie(c, PASS_COOKIE, {
+    prefix: 'host',
+    path: '/',
+    secure: true,
+  })
 }
 
 function passOf(c: Ctx): string | undefined {
@@ -222,18 +237,27 @@ app.post('/api/room/auth/finish', async (c) => {
   return c.json<AuthFinishResponse>({ session: result.value.session, wrappedKey: result.value.wrappedKey })
 })
 
-const MEMBER_ERROR_STATUS = {
+const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = {
   not_entered: 401,
   auth_required: 403,
+  forbidden: 403,
+  wrong_passphrase: 403,
+  invite_unavailable: 404,
+  joining_paused: 403,
   passkey_limit: 409,
-} as const
+  passphrase_required: 409,
+  member_limit: 409,
+  last_admin: 409,
+}
 
-function memberFailure(c: Ctx, error: RoomError) {
-  return failure(c, error === 'room_exists'
+function roomFailure(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
+  const error: ApiErrorCode = result.error === 'room_exists'
     ? 'unavailable'
-    : error, error in MEMBER_ERROR_STATUS
-    ? MEMBER_ERROR_STATUS[error as keyof typeof MEMBER_ERROR_STATUS]
-    : 400)
+    : result.error
+  const body: ApiErrorBody = result.remaining === undefined
+    ? { error }
+    : { error, remaining: result.remaining }
+  return c.json(body, ROOM_ERROR_STATUS[error] ?? 400)
 }
 
 app.get('/api/room/passkeys', async (c) => {
@@ -242,7 +266,7 @@ app.get('/api/room/passkeys', async (c) => {
     return failure(c, 'room_not_found', 404)
   const result = await room.stub.passkeys(passOf(c))
   if (!result.ok)
-    return memberFailure(c, result.error)
+    return roomFailure(c, result)
   return c.json<PasskeysResponse>(result.value)
 })
 
@@ -255,7 +279,7 @@ app.post('/api/room/passkeys/options', async (c) => {
     rpId: room.rp.id,
   })
   if (!result.ok)
-    return memberFailure(c, result.error)
+    return roomFailure(c, result)
   return c.json<AddPasskeyOptionsResponse>({ ...result.value, expiresIn: CHALLENGE_LIFETIME })
 })
 
@@ -275,8 +299,224 @@ app.post('/api/room/passkeys/finish', async (c) => {
     wrappedKey,
   })
   if (!result.ok)
-    return memberFailure(c, result.error)
+    return roomFailure(c, result)
   return c.json<PasskeysResponse>(result.value)
+})
+
+function parsePassId(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined
+}
+
+function parseUserId(value: unknown): string | undefined {
+  return isUserId(value)
+    ? value
+    : undefined
+}
+
+function adminAction<T>(
+  path: string,
+  parse: (body: Record<string, unknown>) => T | undefined,
+  act: (stub: DurableObjectStub<Room>, passToken: string | undefined, input: T) => Promise<Result<AdminState>>,
+  status: 200 | 201 = 200,
+): void {
+  app.post(path, async (c) => {
+    const room = await roomOf(c)
+    if (!room)
+      return failure(c, 'room_not_found', 404)
+    const body = await bodyOf(c)
+    const input = body && parse(body)
+    if (input === undefined)
+      return failure(c, 'bad_request', 400)
+    const result = await act(room.stub, passOf(c), input)
+    if (!result.ok)
+      return roomFailure(c, result)
+    return c.json<AdminState>(result.value, status)
+  })
+}
+
+app.get('/api/room/admin', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.adminState(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<AdminState>(result.value)
+})
+
+adminAction(
+  '/api/room/admin/passphrase',
+  body => parseSealed(body.passphrase, SEALED_PASSPHRASE_PATTERN),
+  (stub, passToken, passphrase) => stub.setPassphrase({ passToken, passphrase }),
+)
+
+adminAction(
+  '/api/room/admin/invites',
+  (body) => {
+    const userId = parseUserId(body.userId)
+    const name = body.name === undefined
+      ? undefined
+      : parseSealed(body.name, SEALED_NAME_PATTERN)
+    const inviteId = parseToken(body.inviteId)
+    const verifier = parseToken(body.verifier)
+    const wrappedKey = parseWrappedKey(body.wrappedKey)
+    if (!userId || (body.name !== undefined && !name) || !inviteId || !verifier || !wrappedKey)
+      return undefined
+    return {
+      userId,
+      name,
+      inviteId,
+      verifier,
+      wrappedKey,
+    }
+  },
+  (stub, passToken, input) => stub.invite({ passToken, ...input }),
+  201,
+)
+
+adminAction(
+  '/api/room/admin/invites/revoke',
+  body => parseUserId(body.userId),
+  (stub, passToken, userId) => stub.revokeInvite({ passToken, userId }),
+)
+
+adminAction(
+  '/api/room/admin/members/rename',
+  (body) => {
+    const userId = parseUserId(body.userId)
+    const name = parseSealed(body.name, SEALED_NAME_PATTERN)
+    return userId && name
+      ? { userId, name }
+      : undefined
+  },
+  (stub, passToken, input) => stub.renameMember({ passToken, ...input }),
+)
+
+adminAction(
+  '/api/room/admin/members/suspend',
+  body => parseUserId(body.userId),
+  (stub, passToken, userId) => stub.suspendMember({ passToken, userId }),
+)
+
+adminAction(
+  '/api/room/admin/members/role',
+  (body) => {
+    const userId = parseUserId(body.userId)
+    return userId && typeof body.admin === 'boolean'
+      ? { userId, admin: body.admin }
+      : undefined
+  },
+  (stub, passToken, input) => stub.setRole({ passToken, ...input }),
+)
+
+adminAction(
+  '/api/room/admin/passes/revoke',
+  (body) => {
+    const userId = parseUserId(body.userId)
+    const passId = parsePassId(body.passId)
+    return userId && passId
+      ? { userId, passId }
+      : undefined
+  },
+  (stub, passToken, input) => stub.revokeMemberPass({ passToken, ...input }),
+)
+
+adminAction(
+  '/api/room/admin/joining',
+  body => typeof body.paused === 'boolean'
+    ? body.paused
+    : undefined,
+  (stub, passToken, paused) => stub.setJoining({ passToken, paused }),
+)
+
+app.get('/api/room/passes', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.passes(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<PassesResponse>(result.value)
+})
+
+app.post('/api/room/passes/revoke', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const passId = parsePassId((await bodyOf(c))?.passId)
+  if (!passId)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.revokePass({
+    passToken: passOf(c),
+    passId,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  if (result.value.ended)
+    clearPass(c)
+  return c.json<PassesResponse>({ passes: result.value.passes })
+})
+
+app.post('/api/room/leave', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.leave(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  clearPass(c)
+  return c.json({})
+})
+
+app.post('/api/room/invite/peek', async (c) => {
+  const room = await roomOf(c)
+  const inviteId = parseToken((await bodyOf(c))?.inviteId)
+  if (!room || !inviteId)
+    return failure(c, 'invite_unavailable', 404)
+  const result = await room.stub.invitePeek(inviteId)
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<InvitePeekResponse>(result.value)
+})
+
+app.post('/api/room/invite/open', async (c) => {
+  const room = await roomOf(c)
+  const body = await bodyOf(c)
+  const inviteId = parseToken(body?.inviteId)
+  const verifier = parseToken(body?.verifier)
+  if (!room || !inviteId || !verifier)
+    return failure(c, 'invite_unavailable', 404)
+  const result = await room.stub.inviteOpen({ inviteId, verifier, rpId: room.rp.id })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<InviteOpenResponse>({ ...result.value, expiresIn: CHALLENGE_LIFETIME })
+})
+
+app.post('/api/room/invite/finish', async (c) => {
+  const room = await roomOf(c)
+  const body = await bodyOf(c)
+  const inviteId = parseToken(body?.inviteId)
+  const verifier = parseToken(body?.verifier)
+  if (!room || !inviteId || !verifier)
+    return failure(c, 'invite_unavailable', 404)
+  const response = parseRegistration(body?.credential)
+  const wrappedKey = parseWrappedKey(body?.wrappedKey)
+  if (!response || !wrappedKey)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.inviteFinish({
+    inviteId,
+    verifier,
+    rp: room.rp,
+    response,
+    wrappedKey,
+    device: describeDevice(c.req.header('User-Agent')),
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  setPass(c, result.value.passToken)
+  return c.json<InviteFinishResponse>({ session: result.value.session })
 })
 
 app.all('/api/*', c => failure(c, 'not_found', 404))

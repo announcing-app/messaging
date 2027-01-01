@@ -1,9 +1,9 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
-import type { CreationOptionsJSON, CredentialDescriptorJSON, PasskeysResponse, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
+import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
-import { PASSKEY_LIMIT } from '../../shared/api.ts'
+import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
@@ -22,6 +22,7 @@ export const PASS_LIMIT = 10
 export const PASS_IDLE_LIFETIME = 400 * DAY
 export const PASS_TOUCH_INTERVAL = HOUR
 export const RECENT_AUTH_LIFETIME = 10 * MINUTE
+export const INVITE_LIFETIME = 30 * DAY
 
 export type RoomError =
   | 'room_exists'
@@ -33,10 +34,18 @@ export type RoomError =
   | 'not_entered'
   | 'auth_required'
   | 'passkey_limit'
+  | 'forbidden'
+  | 'passphrase_required'
+  | 'member_limit'
+  | 'invite_unavailable'
+  | 'wrong_passphrase'
+  | 'joining_paused'
+  | 'last_admin'
+  | 'bad_request'
 
 export type Result<T> =
   | { ok: true, value: T }
-  | { ok: false, error: RoomError }
+  | { ok: false, error: RoomError, remaining?: number }
 
 export interface SessionState {
   session: RoomSession | null
@@ -71,6 +80,14 @@ interface PassRow extends Record<string, SqlStorageValue> {
   admin: number
   created_at: number
   last_used_at: number
+}
+
+interface InviteRow extends Record<string, SqlStorageValue> {
+  user_id: string
+  verifier_hash: string
+  wrapped_key: string
+  key_version: number
+  failures: number
 }
 
 type RegistrationInfo = Awaited<ReturnType<typeof verifyRegistration>>
@@ -289,7 +306,7 @@ export class Room extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now()
       const passkey = this.#passkey(known.id)
-      const user = passkey && this.#sql.exec<{ admin: number }>('SELECT admin FROM users WHERE id = ?', passkey.user_id).toArray()[0]
+      const user = passkey && this.#sql.exec<{ admin: number }>(`SELECT admin FROM users WHERE id = ? AND status = 'active'`, passkey.user_id).toArray()[0]
       if (!passkey || !user)
         return fail('unknown_credential')
       if (!this.#useChallenge(challenge, now))
@@ -398,6 +415,264 @@ export class Room extends DurableObject<Env> {
     })
   }
 
+  async adminState(passToken: string | undefined): Promise<Result<AdminState>> {
+    return await this.#asAdmin(passToken, () => {})
+  }
+
+  async setPassphrase(input: { passToken: string | undefined, passphrase: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      this.#sql.exec('UPDATE room SET passphrase = ?', input.passphrase)
+      this.#sql.exec('DELETE FROM invites')
+    })
+  }
+
+  async invite(input: {
+    passToken: string | undefined
+    userId: string
+    name: string | undefined
+    inviteId: string
+    verifier: string
+    wrappedKey: WrappedKey
+  }): Promise<Result<AdminState>> {
+    const verifierHash = await hashToken(input.verifier)
+    return await this.#asAdmin(input.passToken, (admin, now) => {
+      if (this.#sql.exec<{ passphrase: string | null }>('SELECT passphrase FROM room').one().passphrase === null)
+        return 'passphrase_required'
+      if (input.userId === admin.user_id)
+        return 'forbidden'
+      if (this.#sql.exec('SELECT 1 FROM invites WHERE id = ? AND user_id <> ?', input.inviteId, input.userId).toArray().length > 0)
+        return 'bad_request'
+
+      const target = this.#member(input.userId)
+      const counted = this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM users WHERE status <> 'suspended'`).one().n
+      if ((!target || target.status === 'suspended') && counted >= MEMBER_LIMIT)
+        return 'member_limit'
+      if (!target) {
+        if (input.name === undefined)
+          return 'bad_request'
+        this.#sql.exec(
+          `INSERT INTO users (id, admin, created_at, status, name, position)
+           VALUES (?, 0, ?, 'invited', ?, (SELECT MAX(position) + 1 FROM users))`,
+          input.userId,
+          now,
+          input.name,
+        )
+      }
+      else {
+        this.#sql.exec('DELETE FROM passkeys WHERE user_id = ?', input.userId)
+        this.#sql.exec('DELETE FROM passes WHERE user_id = ?', input.userId)
+        this.#sql.exec(`UPDATE users SET status = 'invited' WHERE id = ?`, input.userId)
+      }
+      this.#sql.exec(
+        `INSERT INTO invites (user_id, id, verifier_hash, wrapped_key, key_version, failures, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET
+           id = excluded.id,
+           verifier_hash = excluded.verifier_hash,
+           wrapped_key = excluded.wrapped_key,
+           key_version = excluded.key_version,
+           failures = 0,
+           created_at = excluded.created_at,
+           expires_at = excluded.expires_at`,
+        input.userId,
+        input.inviteId,
+        verifierHash,
+        input.wrappedKey.data,
+        input.wrappedKey.keyVersion,
+        now,
+        now + INVITE_LIFETIME,
+      )
+    })
+  }
+
+  async renameMember(input: { passToken: string | undefined, userId: string, name: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      if (!this.#member(input.userId))
+        return 'bad_request'
+      this.#sql.exec('UPDATE users SET name = ? WHERE id = ?', input.name, input.userId)
+    })
+  }
+
+  async suspendMember(input: { passToken: string | undefined, userId: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, (admin) => {
+      const target = this.#member(input.userId)
+      if (!target || target.status === 'suspended')
+        return 'bad_request'
+      if (input.userId === admin.user_id)
+        return 'forbidden'
+      this.#suspend(input.userId)
+    })
+  }
+
+  async setRole(input: { passToken: string | undefined, userId: string, admin: boolean }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      const target = this.#member(input.userId)
+      if (!target || (input.admin && target.status !== 'active'))
+        return 'bad_request'
+      if (!input.admin && target.admin === 1 && target.status === 'active' && this.#activeAdmins() <= 1)
+        return 'last_admin'
+      this.#sql.exec('UPDATE users SET admin = ? WHERE id = ?', input.admin
+        ? 1
+        : 0, input.userId)
+    })
+  }
+
+  async revokeInvite(input: { passToken: string | undefined, userId: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      if (!this.#member(input.userId))
+        return 'bad_request'
+      this.#sql.exec('DELETE FROM invites WHERE user_id = ?', input.userId)
+    })
+  }
+
+  async revokeMemberPass(input: { passToken: string | undefined, userId: string, passId: number }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      if (!this.#member(input.userId))
+        return 'bad_request'
+      this.#sql.exec('DELETE FROM passes WHERE id = ? AND user_id = ?', input.passId, input.userId)
+    })
+  }
+
+  async setJoining(input: { passToken: string | undefined, paused: boolean }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.passToken, () => {
+      this.#sql.exec('UPDATE room SET joining_paused = ?', input.paused
+        ? 1
+        : 0)
+    })
+  }
+
+  async passes(passToken: string | undefined): Promise<Result<PassesResponse>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    return ok({
+      passes: this.#passesOf(pass.user_id, pass.id),
+    })
+  }
+
+  async revokePass(input: { passToken: string | undefined, passId: number }): Promise<Result<PassesResponse & { ended: boolean }>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    return this.ctx.storage.transactionSync(() => {
+      const pass = hash
+        ? this.#pass(hash, Date.now())
+        : undefined
+      if (!pass)
+        return fail('not_entered')
+      this.#sql.exec('DELETE FROM passes WHERE id = ? AND user_id = ?', input.passId, pass.user_id)
+      return ok({
+        passes: this.#passesOf(pass.user_id, pass.id),
+        ended: input.passId === pass.id,
+      })
+    })
+  }
+
+  async leave(passToken: string | undefined): Promise<Result<null>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    return this.ctx.storage.transactionSync(() => {
+      const member = this.#recentlyAuthenticated(hash, Date.now())
+      if (!member.ok)
+        return member
+      if (member.value.admin === 1 && this.#activeAdmins() <= 1)
+        return fail('last_admin')
+      this.#suspend(member.value.user_id)
+      return ok(null)
+    })
+  }
+
+  async invitePeek(inviteId: string): Promise<Result<{ roomName: string }>> {
+    const room = this.#room()
+    if (!room)
+      return fail('invite_unavailable')
+    const invite = this.#usableInvite(inviteId, Date.now())
+    return invite.ok
+      ? ok({ roomName: room.name })
+      : invite
+  }
+
+  async inviteOpen(input: { inviteId: string, verifier: string, rpId: string }): Promise<Result<{ options: CreationOptionsJSON, userId: string, wrappedKey: WrappedKey }>> {
+    const verifierHash = await hashToken(input.verifier)
+    const now = Date.now()
+    const room = this.#room()
+    if (!room)
+      return fail('invite_unavailable')
+    const invite = this.#checkInvite(input.inviteId, verifierHash, now)
+    if (!invite.ok)
+      return invite
+    const userId = invite.value.user_id
+    return ok({
+      userId,
+      wrappedKey: { keyVersion: invite.value.key_version, data: invite.value.wrapped_key },
+      options: creationOptions({
+        room,
+        userId,
+        rpId: input.rpId,
+        challenge: await issueChallenge(room.challenge_key, 'invite', now + CHALLENGE_LIFETIME),
+        excludeCredentials: [],
+      }),
+    })
+  }
+
+  async inviteFinish(input: {
+    inviteId: string
+    verifier: string
+    rp: RelyingParty
+    response: RegistrationResponseJSON
+    wrappedKey: WrappedKey
+    device: string
+  }): Promise<Result<Entered>> {
+    const verifierHash = await hashToken(input.verifier)
+    const room = this.#room()
+    if (!room)
+      return fail('invite_unavailable')
+    const early = this.#checkInvite(input.inviteId, verifierHash, Date.now())
+    if (!early.ok)
+      return early
+    const challenge = await readChallenge(room.challenge_key, input.response.response.clientDataJSON, 'invite', Date.now())
+    if (!challenge)
+      return fail('challenge_expired')
+
+    let info: RegistrationInfo
+    try {
+      info = await verifyRegistration(input.rp, challenge.text, input.response)
+    }
+    catch {
+      return fail('verification_failed')
+    }
+    const passToken = randomToken()
+    const passHash = await hashToken(passToken)
+
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now()
+      const invite = this.#checkInvite(input.inviteId, verifierHash, now)
+      if (!invite.ok)
+        return invite
+      const userId = invite.value.user_id
+      const user = this.#sql.exec<{ admin: number }>(`SELECT admin FROM users WHERE id = ? AND status = 'invited'`, userId).toArray()[0]
+      if (!user)
+        return fail('invite_unavailable')
+      if (!this.#useChallenge(challenge, now))
+        return fail('challenge_expired')
+      if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
+        return fail('verification_failed')
+      this.#sql.exec(`UPDATE users SET status = 'active' WHERE id = ?`, userId)
+      this.#sql.exec('DELETE FROM invites WHERE user_id = ?', userId)
+      this.#issuePass(passHash, userId, input.device, now)
+      return ok({
+        session: this.#sessionOf(room, userId, user.admin === 1),
+        passToken,
+      })
+    })
+  }
+
   #room(): RoomRow | undefined {
     return this.#sql.exec<RoomRow>(`SELECT ${ROOM_COLUMNS} FROM room`).toArray()[0]
   }
@@ -418,7 +693,7 @@ export class Room extends DurableObject<Env> {
     const pass = this.#sql.exec<PassRow>(
       `SELECT passes.id, passes.user_id, passes.created_at, passes.last_used_at, users.admin
        FROM passes JOIN users ON users.id = passes.user_id
-       WHERE passes.token_hash = ?`,
+       WHERE passes.token_hash = ? AND users.status = 'active'`,
       tokenHash,
     ).toArray()[0]
     if (!pass)
@@ -439,6 +714,132 @@ export class Room extends DurableObject<Env> {
     return now - pass.created_at < RECENT_AUTH_LIFETIME
       ? ok(pass)
       : fail('auth_required')
+  }
+
+  #admin(tokenHash: string | undefined, now: number): Result<PassRow> {
+    const pass = tokenHash
+      ? this.#pass(tokenHash, now)
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    if (pass.admin !== 1)
+      return fail('forbidden')
+    return now - pass.created_at < RECENT_AUTH_LIFETIME
+      ? ok(pass)
+      : fail('auth_required')
+  }
+
+  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void): Promise<Result<AdminState>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now()
+      const admin = this.#admin(hash, now)
+      if (!admin.ok)
+        return admin
+      const error = action(admin.value, now)
+      return error
+        ? fail(error)
+        : ok(this.#adminState(admin.value, now))
+    })
+  }
+
+  #member(userId: string): { admin: number, status: MemberStatus } | undefined {
+    return this.#sql.exec<{ admin: number, status: MemberStatus }>('SELECT admin, status FROM users WHERE id = ?', userId).toArray()[0]
+  }
+
+  #activeAdmins(): number {
+    return this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM users WHERE admin = 1 AND status = 'active'`).one().n
+  }
+
+  #suspend(userId: string): void {
+    this.#sql.exec('DELETE FROM passkeys WHERE user_id = ?', userId)
+    this.#sql.exec('DELETE FROM passes WHERE user_id = ?', userId)
+    this.#sql.exec('DELETE FROM invites WHERE user_id = ?', userId)
+    this.#sql.exec(`UPDATE users SET status = 'suspended', admin = 0 WHERE id = ?`, userId)
+  }
+
+  #passesOf(userId: string, currentId: number | undefined): PassSummary[] {
+    return this.#sql.exec<{ id: number, device: string, created_at: number, last_used_at: number }>(
+      'SELECT id, device, created_at, last_used_at FROM passes WHERE user_id = ? ORDER BY last_used_at DESC, id DESC',
+      userId,
+    ).toArray().map(row => ({
+      id: row.id,
+      device: row.device,
+      createdAt: row.created_at,
+      lastUsedAt: row.last_used_at,
+      current: row.id === currentId,
+    }))
+  }
+
+  #joiningPaused(): boolean {
+    return this.#sql.exec<{ joining_paused: number }>('SELECT joining_paused FROM room').one().joining_paused === 1
+  }
+
+  #adminState(admin: PassRow, now: number): AdminState {
+    const { passphrase } = this.#sql.exec<{ passphrase: string | null }>('SELECT passphrase FROM room').one()
+    const members = this.#sql.exec<{
+      id: string
+      name: string | null
+      admin: number
+      status: MemberStatus
+      expires_at: number | null
+      failures: number | null
+    }>(
+      `SELECT users.id, users.name, users.admin, users.status, invites.expires_at, invites.failures
+       FROM users LEFT JOIN invites ON invites.user_id = users.id AND invites.expires_at > ?
+       ORDER BY users.position`,
+      now,
+    ).toArray().map((row): AdminMember => ({
+      userId: row.id,
+      name: row.name,
+      admin: row.admin === 1,
+      status: row.status,
+      invite: row.expires_at === null
+        ? null
+        : { expiresAt: row.expires_at, failures: row.failures ?? 0 },
+      passes: this.#passesOf(row.id, admin.id),
+    }))
+    return {
+      userId: admin.user_id,
+      passphrase,
+      joiningPaused: this.#joiningPaused(),
+      members,
+      memberLimit: MEMBER_LIMIT,
+    }
+  }
+
+  #invite(inviteId: string, now: number): InviteRow | undefined {
+    return this.#sql.exec<InviteRow>(
+      'SELECT user_id, verifier_hash, wrapped_key, key_version, failures FROM invites WHERE id = ? AND expires_at > ?',
+      inviteId,
+      now,
+    ).toArray()[0]
+  }
+
+  #usableInvite(inviteId: string, now: number): Result<InviteRow> {
+    const invite = this.#invite(inviteId, now)
+    if (!invite)
+      return fail('invite_unavailable')
+    return this.#joiningPaused()
+      ? fail('joining_paused')
+      : ok(invite)
+  }
+
+  #checkInvite(inviteId: string, verifierHash: string, now: number): Result<InviteRow> {
+    const usable = this.#usableInvite(inviteId, now)
+    if (!usable.ok)
+      return usable
+    const invite = usable.value
+    if (invite.verifier_hash === verifierHash)
+      return ok(invite)
+    const failures = invite.failures + 1
+    if (failures >= INVITE_FAILURE_LIMIT)
+      this.#sql.exec('DELETE FROM invites WHERE user_id = ?', invite.user_id)
+    else
+      this.#sql.exec('UPDATE invites SET failures = ? WHERE user_id = ?', failures, invite.user_id)
+    return { ok: false, error: 'wrong_passphrase', remaining: INVITE_FAILURE_LIMIT - failures }
   }
 
   #issuePass(tokenHash: string, userId: string, device: string, now: number): void {

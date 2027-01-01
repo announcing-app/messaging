@@ -91,7 +91,7 @@ test.describe('creating a room', () => {
   for (const prf of ['none', 'absent'] as const) {
     test(`a store without key material (${prf}) is refused, and another store then works`, async ({ device }) => {
       const { page, authenticator } = await device({
-        authenticator: { prf },
+        authenticator: { prf, honorsSignals: false },
       })
       const room = await createRoom(page, 'Old store')
       await page.getByTestId('create-passkey').click()
@@ -106,12 +106,26 @@ test.describe('creating a room', () => {
 
       authenticator.prf = 'full'
       await page.goto(room.setupUrl)
-      await page.reload()
       await page.getByTestId('create-passkey').click()
       await expect(page.getByTestId('home')).toBeVisible()
       expect(authenticator.credentials()).toHaveLength(1)
     })
   }
+
+  test('a refused passkey is removed from a store that can remove it', async ({ device }) => {
+    const { page, authenticator } = await device({
+      authenticator: { prf: 'none' },
+    })
+    const room = await createRoom(page, 'Tidy store')
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('notice')).toContainText('cannot protect the room\'s encryption key')
+    expect(authenticator.signals).toHaveLength(1)
+    expect(authenticator.credentials()).toEqual([])
+
+    await page.goto(room.url)
+    await page.getByTestId('enter-room').click()
+    await expect(page.getByTestId('notice')).toContainText('No passkey was used')
+  })
 
   test('the region is suggested, can be changed, and is sent with the room', async ({ device }) => {
     const { page } = await device()
@@ -177,7 +191,6 @@ test.describe('creating a room', () => {
     await visitor.page.goto(`${room.url}/#setup=${toBase64Url(randomBytes(32))}`)
     await expect(visitor.page.getByTestId('notice')).toContainText('can no longer be used')
     await visitor.page.goto(`${room.url}/#setup=`)
-    await visitor.page.reload()
     await expect(visitor.page.getByTestId('enter')).toBeVisible()
   })
 })

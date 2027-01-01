@@ -30,6 +30,7 @@ export interface SoftAuthenticatorOptions {
   prf?: PrfSupport
   synced?: boolean
   attachment?: 'platform' | 'cross-platform'
+  honorsSignals?: boolean
 }
 
 export interface SoftCredential {
@@ -100,7 +101,10 @@ export class SoftAuthenticator {
   readonly attachment: 'platform' | 'cross-platform'
   select: ((candidates: SoftCredential[]) => SoftCredential) | undefined
 
+  honorsSignals: boolean
+
   readonly operations: Operation[] = []
+  readonly signals: string[] = []
 
   readonly #credentials = new Map<string, StoredCredential>()
   #order = 0
@@ -110,6 +114,7 @@ export class SoftAuthenticator {
     this.prf = options.prf ?? 'full'
     this.synced = options.synced ?? true
     this.attachment = options.attachment ?? 'platform'
+    this.honorsSignals = options.honorsSignals ?? true
   }
 
   credentials(): SoftCredential[] {
@@ -126,6 +131,12 @@ export class SoftAuthenticator {
 
   remove(id: string): boolean {
     return this.#credentials.delete(id)
+  }
+
+  signalUnknown(rpId: string, credentialId: string): void {
+    this.signals.push(credentialId)
+    if (this.honorsSignals && this.#credentials.get(credentialId)?.rpId === rpId)
+      this.#credentials.delete(credentialId)
   }
 
   failNext(name: AuthenticatorErrorName = 'NotAllowedError', operation?: Operation): void {

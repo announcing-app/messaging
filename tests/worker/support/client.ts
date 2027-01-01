@@ -1,8 +1,12 @@
 import type {
   AddPasskeyOptionsResponse,
+  AdminState,
+  ApiErrorBody,
   AuthFinishResponse,
   AuthOptionsResponse,
   CreateRoomResponse,
+  InviteFinishResponse,
+  InviteOpenResponse,
   PasskeysResponse,
   SetupFinishResponse,
   SetupOptionsResponse,
@@ -11,6 +15,9 @@ import type {
 } from '../../../src/shared/api.ts'
 import type { SoftAuthenticator } from '../../support/authenticator/core/index.ts'
 import { exports } from 'cloudflare:workers'
+import { randomToken } from '../../../src/shared/base64url.ts'
+import { newUserId } from '../../../src/shared/handle.ts'
+import { SoftAuthenticator as Authenticator } from '../../support/authenticator/core/index.ts'
 
 export const BASE_HOST = 'app.localhost'
 export const BASE_ORIGIN = `http://${BASE_HOST}`
@@ -63,7 +70,10 @@ export class Browser {
       const [pair] = cookie.split(';')
       const [name, value] = pair!.split('=')
       const target = this.cookies.get(origin) ?? new Map<string, string>()
-      target.set(name!, value!)
+      if (/;\s*Max-Age=0/i.test(cookie))
+        target.delete(name!)
+      else
+        target.set(name!, value!)
       this.cookies.set(origin, target)
     }
     return { status: response.status, body: await response.json() as T, setCookie }
@@ -130,4 +140,94 @@ export async function addPasskey(browser: Browser, authenticator: SoftAuthentica
     return options as unknown as Reply<PasskeysResponse>
   const credential = await authenticator.create(origin, options.body.options)
   return await browser.post<PasskeysResponse>(`${origin}/api/room/passkeys/finish`, { credential, wrappedKey })
+}
+
+export const SEALED_NAME = 's'.repeat(254)
+export const SEALED_PASSPHRASE = 'p'.repeat(574)
+
+export interface TestInvite {
+  userId: string
+  inviteId: string
+  verifier: string
+  wrappedKey: WrappedKey
+}
+
+export function newInvite(userId: string = newUserId()): TestInvite {
+  return {
+    userId,
+    inviteId: randomToken(),
+    verifier: randomToken(),
+    wrappedKey: {
+      keyVersion: 1,
+      data: randomToken(60),
+    },
+  }
+}
+
+export function adminState(browser: Browser, roomId: string): Promise<Reply<AdminState & ApiErrorBody>> {
+  return browser.get<AdminState & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/admin`)
+}
+
+export function setPassphrase(browser: Browser, roomId: string, passphrase: string = SEALED_PASSPHRASE): Promise<Reply<AdminState & ApiErrorBody>> {
+  return browser.post<AdminState & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/admin/passphrase`, { passphrase })
+}
+
+export function sendInvite(browser: Browser, roomId: string, invite: TestInvite, name: string | null = SEALED_NAME): Promise<Reply<AdminState & ApiErrorBody>> {
+  return browser.post<AdminState & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/admin/invites`, name === null
+    ? invite
+    : { ...invite, name })
+}
+
+export async function invite(browser: Browser, roomId: string, userId?: string): Promise<TestInvite> {
+  const created = newInvite(userId)
+  const reply = await sendInvite(browser, roomId, created, userId
+    ? null
+    : SEALED_NAME)
+  if (reply.status !== 201)
+    throw new Error(`Invitation failed with ${reply.status}`)
+  return created
+}
+
+export function openInvite(browser: Browser, roomId: string, target: Pick<TestInvite, 'inviteId' | 'verifier'>): Promise<Reply<InviteOpenResponse & ApiErrorBody>> {
+  return browser.post<InviteOpenResponse & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/invite/open`, {
+    inviteId: target.inviteId,
+    verifier: target.verifier,
+  })
+}
+
+export async function join(browser: Browser, authenticator: SoftAuthenticator, roomId: string, target: Pick<TestInvite, 'inviteId' | 'verifier'>, wrappedKey: WrappedKey = WRAPPED_KEY): Promise<Reply<InviteFinishResponse & ApiErrorBody>> {
+  const origin = roomOrigin(roomId)
+  const opened = await openInvite(browser, roomId, target)
+  if (opened.status !== 200)
+    return opened as unknown as Reply<InviteFinishResponse & ApiErrorBody>
+  const credential = await authenticator.create(origin, opened.body.options)
+  return await browser.post<InviteFinishResponse & ApiErrorBody>(`${origin}/api/room/invite/finish`, {
+    inviteId: target.inviteId,
+    verifier: target.verifier,
+    credential,
+    wrappedKey,
+  })
+}
+
+export function admin(browser: Browser, roomId: string, action: string, body: unknown): Promise<Reply<AdminState & ApiErrorBody>> {
+  return browser.post<AdminState & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/admin/${action}`, body)
+}
+
+export interface TestMember {
+  browser: Browser
+  authenticator: SoftAuthenticator
+  userId: string
+}
+
+export async function addMember(adminBrowser: Browser, roomId: string): Promise<TestMember> {
+  const created = await invite(adminBrowser, roomId)
+  const member = {
+    browser: new Browser(),
+    authenticator: new Authenticator(),
+    userId: created.userId,
+  }
+  const reply = await join(member.browser, member.authenticator, roomId, created)
+  if (reply.status !== 200)
+    throw new Error(`Joining failed with ${reply.status}`)
+  return member
 }
