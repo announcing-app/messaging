@@ -71,8 +71,12 @@ describe('the admin area', () => {
         admin: true,
         status: 'active',
         invite: null,
+        passes: [
+          expect.objectContaining({ device: 'ios/safari', current: true }),
+        ],
       },
     ])
+    expect(before.body.joiningPaused).toBe(false)
 
     const after = await setPassphrase(admin, room.roomId)
     expect(after.body.passphrase).toBe(SEALED_PASSPHRASE)
@@ -214,6 +218,10 @@ describe('inviting a member', () => {
       admin: false,
       status: 'active',
       invite: null,
+      passes: [
+        expect.objectContaining({ device: 'ios/safari', current: false }),
+        expect.objectContaining({ device: 'ios/safari', current: false }),
+      ],
     })
   })
 

@@ -17,6 +17,7 @@ import type { SoftAuthenticator } from '../../support/authenticator/core/index.t
 import { exports } from 'cloudflare:workers'
 import { randomToken } from '../../../src/shared/base64url.ts'
 import { newUserId } from '../../../src/shared/handle.ts'
+import { SoftAuthenticator as Authenticator } from '../../support/authenticator/core/index.ts'
 
 export const BASE_HOST = 'app.localhost'
 export const BASE_ORIGIN = `http://${BASE_HOST}`
@@ -69,7 +70,10 @@ export class Browser {
       const [pair] = cookie.split(';')
       const [name, value] = pair!.split('=')
       const target = this.cookies.get(origin) ?? new Map<string, string>()
-      target.set(name!, value!)
+      if (/;\s*Max-Age=0/i.test(cookie))
+        target.delete(name!)
+      else
+        target.set(name!, value!)
       this.cookies.set(origin, target)
     }
     return { status: response.status, body: await response.json() as T, setCookie }
@@ -203,4 +207,27 @@ export async function join(browser: Browser, authenticator: SoftAuthenticator, r
     credential,
     wrappedKey,
   })
+}
+
+export function admin(browser: Browser, roomId: string, action: string, body: unknown): Promise<Reply<AdminState & ApiErrorBody>> {
+  return browser.post<AdminState & ApiErrorBody>(`${roomOrigin(roomId)}/api/room/admin/${action}`, body)
+}
+
+export interface TestMember {
+  browser: Browser
+  authenticator: SoftAuthenticator
+  userId: string
+}
+
+export async function addMember(adminBrowser: Browser, roomId: string): Promise<TestMember> {
+  const created = await invite(adminBrowser, roomId)
+  const member = {
+    browser: new Browser(),
+    authenticator: new Authenticator(),
+    userId: created.userId,
+  }
+  const reply = await join(member.browser, member.authenticator, roomId, created)
+  if (reply.status !== 200)
+    throw new Error(`Joining failed with ${reply.status}`)
+  return member
 }

@@ -138,19 +138,60 @@ export interface AddPasskeyFinishRequest {
 
 export type MemberStatus = 'invited' | 'active' | 'suspended'
 
+export interface PassSummary {
+  id: number
+  device: string
+  createdAt: number
+  lastUsedAt: number
+  current: boolean
+}
+
+export interface PassesResponse {
+  passes: PassSummary[]
+}
+
+export interface RevokePassRequest {
+  passId: number
+}
+
 export interface AdminMember {
   userId: string
   name: string | null
   admin: boolean
   status: MemberStatus
   invite: { expiresAt: number, failures: number } | null
+  passes: PassSummary[]
 }
 
 export interface AdminState {
   userId: string
   passphrase: string | null
+  joiningPaused: boolean
   members: AdminMember[]
   memberLimit: number
+}
+
+export interface RenameMemberRequest {
+  userId: string
+  name: string
+}
+
+export interface MemberRequest {
+  userId: string
+}
+
+export interface SetRoleRequest {
+  userId: string
+  admin: boolean
+}
+
+export interface RevokeMemberPassRequest {
+  userId: string
+  passId: number
+}
+
+export interface SetJoiningRequest {
+  paused: boolean
 }
 
 export interface SetPassphraseRequest {
@@ -214,6 +255,8 @@ export type ApiErrorCode =
   | 'member_limit'
   | 'invite_unavailable'
   | 'wrong_passphrase'
+  | 'joining_paused'
+  | 'last_admin'
   | 'unavailable'
 
 export interface ApiErrorBody {

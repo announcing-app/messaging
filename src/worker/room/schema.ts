@@ -74,7 +74,11 @@ const members: Migration = (sql) => {
   `)
 }
 
-export const ROOM_MIGRATIONS: readonly Migration[] = [initial, members]
+const joining: Migration = (sql) => {
+  sql.exec('ALTER TABLE room ADD COLUMN joining_paused INTEGER NOT NULL DEFAULT 0 CHECK (joining_paused IN (0, 1))')
+}
+
+export const ROOM_MIGRATIONS: readonly Migration[] = [initial, members, joining]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
   const current = storage.kv.get<number>('schema_version') ?? 0
