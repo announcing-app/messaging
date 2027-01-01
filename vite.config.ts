@@ -4,7 +4,7 @@ import { paraglideVitePlugin } from '@inlang/paraglide-js'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 
-const statePath = process.env.LOCAL_STATE_DIR
+const persistState = process.env.LOCAL_STATE !== 'memory'
 
 export default defineConfig({
   plugins: [
@@ -15,9 +15,7 @@ export default defineConfig({
     }),
     svelte(),
     cloudflare({
-      persistState: statePath
-        ? { path: statePath }
-        : true,
+      persistState,
       inspectorPort: false,
       viteEnvironment: { name: 'worker' },
     }),

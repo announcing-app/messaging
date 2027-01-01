@@ -16,8 +16,9 @@
     "lint": "eslint .",
     "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
-    "e2e": "playwright test",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm e2e"
+    "e2e": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm e2e",
+    "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install --only-shell chromium"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.2.1",
