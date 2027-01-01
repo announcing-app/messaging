@@ -9,7 +9,7 @@ import type {
   SetPassphraseRequest,
   SetRoleRequest,
 } from '../../shared/api.ts'
-import type { SealContext } from '../crypto/sealed.ts'
+import type { TextContext } from '../crypto/sealed.ts'
 import { newUserId } from '../../shared/handle.ts'
 import { deriveInviteAccess, inviteIdOf, newInviteSecret, wrapMasterKeyForInvite } from '../crypto/invite.ts'
 import { sealText, unsealText } from '../crypto/sealed.ts'
@@ -36,7 +36,7 @@ async function roomKey(): Promise<CryptoKey> {
   return stored.key
 }
 
-async function reveal(key: CryptoKey, context: SealContext, sealed: string | null): Promise<string | undefined> {
+async function reveal(key: CryptoKey, context: TextContext, sealed: string | null): Promise<string | undefined> {
   if (sealed === null)
     return undefined
   try {

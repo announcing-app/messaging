@@ -1,7 +1,7 @@
 import { MASTER_KEY_VERSION, MEMBER_NAME_MAX_LENGTH, PASSPHRASE_MAX_LENGTH } from '../../shared/api.ts'
 import { fromBase64Url, randomBytes, toBase64Url, utf8 } from '../../shared/base64url.ts'
 
-export type SealPurpose = 'username' | 'passphrase'
+export type SealPurpose = 'username' | 'passphrase' | 'message'
 
 export interface SealContext {
   purpose: SealPurpose
@@ -9,11 +9,15 @@ export interface SealContext {
   id: string
 }
 
+export interface TextContext extends SealContext {
+  purpose: 'username' | 'passphrase'
+}
+
 const IV_LENGTH = 12
 const HEADER_LENGTH = 1 + IV_LENGTH
 const PADDING_MARK = 0x80
 const LONGEST_CHARACTER = 4
-const TEXT_SIZE: Record<SealPurpose, number> = {
+const TEXT_SIZE: Record<'username' | 'passphrase', number> = {
   username: MEMBER_NAME_MAX_LENGTH * LONGEST_CHARACTER + 1,
   passphrase: PASSPHRASE_MAX_LENGTH * LONGEST_CHARACTER + 1,
 }
@@ -70,20 +74,29 @@ export async function unseal(master: CryptoKey, context: SealContext, sealed: st
   ))
 }
 
-export async function sealText(master: CryptoKey, context: SealContext, text: string): Promise<string> {
-  const bytes = utf8(text)
-  const padded = new Uint8Array(TEXT_SIZE[context.purpose])
-  if (bytes.length >= padded.length)
-    throw new RangeError('The text is too long to seal')
+export function pad(bytes: Uint8Array<ArrayBuffer>, size: number): Uint8Array<ArrayBuffer> {
+  if (bytes.length >= size)
+    throw new RangeError('The data is too long to pad')
+  const padded = new Uint8Array(size)
   padded.set(bytes)
   padded[bytes.length] = PADDING_MARK
-  return await seal(master, context, padded)
+  return padded
 }
 
-export async function unsealText(master: CryptoKey, context: SealContext, sealed: string): Promise<string> {
-  const padded = await unseal(master, context, sealed)
+export function unpad(padded: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const end = padded.findLastIndex(byte => byte !== 0)
-  if (padded.length !== TEXT_SIZE[context.purpose] || padded[end] !== PADDING_MARK)
+  if (padded[end] !== PADDING_MARK)
+    throw new TypeError('Malformed padding')
+  return padded.subarray(0, end)
+}
+
+export async function sealText(master: CryptoKey, context: TextContext, text: string): Promise<string> {
+  return await seal(master, context, pad(utf8(text), TEXT_SIZE[context.purpose]))
+}
+
+export async function unsealText(master: CryptoKey, context: TextContext, sealed: string): Promise<string> {
+  const padded = await unseal(master, context, sealed)
+  if (padded.length !== TEXT_SIZE[context.purpose])
     throw new TypeError('Malformed sealed text')
-  return new TextDecoder('utf-8', { fatal: true }).decode(padded.subarray(0, end))
+  return new TextDecoder('utf-8', { fatal: true }).decode(unpad(padded))
 }
