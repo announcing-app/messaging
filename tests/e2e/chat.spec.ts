@@ -11,10 +11,10 @@ import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
-async function roomOfTwo(device: (options?: DeviceOptions) => Promise<Device>, name: string) {
+async function roomOfTwo(device: (options?: DeviceOptions) => Promise<Device>, name: string, memberName = 'Hana') {
   const admin = await device()
   const room = await openRoomWithPassphrase(admin, name, PASSPHRASE)
-  const link = await inviteMember(admin.page, 'Hana')
+  const link = await inviteMember(admin.page, memberName)
   await backToChat(admin.page)
   const member = await device()
   await join(member, link, PASSPHRASE)
@@ -216,7 +216,8 @@ test.describe('talking', () => {
   })
 
   test('what is written is sealed before it leaves the browser, and the server keeps only that', async ({ device }) => {
-    const { admin, member } = await roomOfTwo(device, 'Sealed')
+    const username = `Hana ${randomUUID().slice(0, 18)}`
+    const { admin, member } = await roomOfTwo(device, 'Sealed', username)
     const secret = `ひみつの計画 ${randomUUID()}`
     const frames: string[] = []
     const requests: string[] = []
@@ -260,7 +261,7 @@ test.describe('talking', () => {
     expect(holds(Buffer.from(secret))).toEqual([])
     expect(holds(Buffer.from('ひみつ'))).toEqual([])
     expect(holds(Buffer.from(secret, 'utf16le'))).toEqual([])
-    expect(holds(Buffer.from('Hana'))).toEqual([])
+    expect(holds(Buffer.from(username))).toEqual([])
   })
 
   test('a member takes back a message, and an admin deletes what someone else wrote', async ({ device }) => {
