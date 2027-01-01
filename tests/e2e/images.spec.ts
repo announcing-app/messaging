@@ -116,6 +116,30 @@ test.describe('images', () => {
     expect(bytes.includes('EXIF')).toBe(false)
   })
 
+  test('a browser that answers a request for WebP with PNG sends JPEG', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Safari')
+    await member.page.addInitScript(() => {
+      const { toBlob } = HTMLCanvasElement.prototype
+      HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+        toBlob.call(this, callback, type === 'image/webp'
+          ? 'image/png'
+          : type, quality)
+      }
+    })
+    await member.page.reload()
+    await sendPictures(member.page, [await picture(member.page)])
+    await images(admin.page).click()
+    await expect(admin.page.getByTestId('viewer')).toHaveAttribute('data-full', 'true')
+    for (const image of [
+      admin.page.getByTestId('viewer-image'),
+      images(admin.page).getByTestId('thumbnail'),
+    ]) {
+      const { type, bytes } = await fileOf(image)
+      expect(type).toBe('image/jpeg')
+      expect(bytes.subarray(0, 2).toString('hex')).toBe('ffd8')
+    }
+  })
+
   test('an image is sealed before it leaves the browser, and the server keeps only that', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Sealed pictures')
     const uploads: Buffer[] = []
