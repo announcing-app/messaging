@@ -7,12 +7,24 @@ type BridgeRequest =
   | { op: 'create', options: CreationOptions }
   | { op: 'get', options: RequestOptions }
 
-export async function attachAuthenticator(context: BrowserContext, authenticator: SoftAuthenticator): Promise<void> {
+export interface AttachOptions {
+  hybrid?: SoftAuthenticator[]
+}
+
+export async function attachAuthenticator(context: BrowserContext, authenticator: SoftAuthenticator, options: AttachOptions = {}): Promise<void> {
   await context.exposeBinding('__softAuthenticator', async ({ frame }, request: BridgeRequest) => {
     const origin = new URL(frame.url()).origin
     try {
-      const value = request.op === 'create'
-        ? await authenticator.create(origin, request.options)
+      if (request.op === 'create')
+        return { ok: true, value: await authenticator.create(origin, request.options) }
+      const remote = authenticator.canAnswer(origin, request.options)
+        ? undefined
+        : options.hybrid?.find(other => other.canAnswer(origin, request.options))
+      const value = remote
+        ? {
+            ...await remote.get(origin, request.options),
+            authenticatorAttachment: 'cross-platform',
+          }
         : await authenticator.get(origin, request.options)
       return { ok: true, value }
     }
