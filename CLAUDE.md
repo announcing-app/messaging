@@ -68,6 +68,7 @@ The `verify` skill explains how to read failures.
 - `tests/worker/support/client.ts` provides `Browser`, a cookie jar that calls the Worker the way a page would, and helpers that create and enter rooms with a `SoftAuthenticator`.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
 - `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server.
+- A milestone is complete when `pnpm check` and CI pass. Never make work wait for a check by a person, such as a test on a real device, and never list one as a to-do. When automation cannot show something, write it down as an unverified assumption and continue.
 
 ## Environments
 

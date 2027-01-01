@@ -1,22 +1,24 @@
 ---
 name: device-check
-description: Prepare a short manual check on real devices for the current milestone and record the results. Use when a milestone reaches its device check, or when asked for a device check, 実機チェック, or what to test on a phone.
+description: Prepare a short manual check on real devices and record the results. Use only when the repository owner asks for a device check, 実機チェック, or what to test on a phone. Never schedule one or wait for one.
 ---
 
 # Device check
 
 Real devices are needed only for what automation cannot cover: real passkey stores (iCloud Keychain, Google Password Manager, Samsung Pass, Microsoft Password Manager), the iOS home screen app, real push delivery, and links opened from LINE.
 
+A device check is optional and happens only when the repository owner asks for one. No milestone depends on it, and work never waits for the results.
+
 While `planning/` exists, it is the source for scope and the place for results:
 
-- `planning/plan.md` lists which milestone has which device check.
-- `planning/decisions.md` lists supported environments, what earlier device tests found, and open points that only a device can settle ("実装中に確かめること").
-- `planning/progress.md` has the results table ("実機チェックの結果").
+- `planning/plan.md` lists what automation cannot cover.
+- `planning/decisions.md` lists supported environments, what earlier device tests found, and open points that only a device can settle ("実機で未確認の点").
+- `planning/progress.md` has the results ("実機で試した結果").
 
 ## Prepare
 
 1. Confirm that the staging deployment is current: the latest CI run on `dev` finished, including the deploy job and the end-to-end run against staging.
-2. Decide what to check. Take the milestone's device check from the plan, add any open point from the decisions that this milestone can now settle, and drop anything the automated tests already prove.
+2. Decide what to check. Take what the owner asked about, add any open point from the decisions that the current code can settle, and drop anything the automated tests already prove.
 3. Write the steps in Japanese, for the repository owner to follow on their own devices. Keep the whole check to about five minutes.
    - Group steps by device: iPhone (Safari, then the home screen app), Galaxy, Windows.
    - Each step is one action and one expected result, and names the passkey store to choose when the device offers several.
