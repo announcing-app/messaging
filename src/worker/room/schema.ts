@@ -128,6 +128,50 @@ const profiles: Migration = (sql) => {
   sql.exec('ALTER TABLE users ADD COLUMN icon_version INTEGER NOT NULL DEFAULT 0')
 }
 
+const images: Migration = (sql) => {
+  sql.exec(`
+    CREATE TABLE images (
+      seq INTEGER PRIMARY KEY REFERENCES messages (seq),
+      thumbnail BLOB NOT NULL,
+      image BLOB NOT NULL
+    ) STRICT
+  `)
+  sql.exec('ALTER TABLE room ADD COLUMN used INTEGER NOT NULL DEFAULT 0')
+  sql.exec('ALTER TABLE room ADD COLUMN capacity INTEGER NOT NULL DEFAULT 50000000')
+  sql.exec(`
+    UPDATE room SET used =
+      (SELECT COALESCE(SUM(length(body) + COALESCE(length(reactions), 0)), 0) FROM messages)
+      + (SELECT COALESCE(SUM(length(icon)), 0) FROM users)
+  `)
+  sql.exec(`
+    CREATE TRIGGER messages_inserted AFTER INSERT ON messages BEGIN
+      UPDATE room SET used = used + length(NEW.body) + COALESCE(length(NEW.reactions), 0);
+    END
+  `)
+  sql.exec(`
+    CREATE TRIGGER messages_updated AFTER UPDATE OF body, reactions ON messages BEGIN
+      UPDATE room SET used = used
+        + length(NEW.body) + COALESCE(length(NEW.reactions), 0)
+        - length(OLD.body) - COALESCE(length(OLD.reactions), 0);
+    END
+  `)
+  sql.exec(`
+    CREATE TRIGGER images_inserted AFTER INSERT ON images BEGIN
+      UPDATE room SET used = used + length(NEW.thumbnail) + length(NEW.image);
+    END
+  `)
+  sql.exec(`
+    CREATE TRIGGER images_deleted AFTER DELETE ON images BEGIN
+      UPDATE room SET used = used - length(OLD.thumbnail) - length(OLD.image);
+    END
+  `)
+  sql.exec(`
+    CREATE TRIGGER icons_updated AFTER UPDATE OF icon ON users BEGIN
+      UPDATE room SET used = used + COALESCE(length(NEW.icon), 0) - COALESCE(length(OLD.icon), 0);
+    END
+  `)
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
@@ -137,6 +181,7 @@ export const ROOM_MIGRATIONS: readonly Migration[] = [
   systemMessages,
   reactions,
   profiles,
+  images,
 ]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {

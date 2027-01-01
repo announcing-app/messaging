@@ -1,18 +1,22 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, IconResponse, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, ProfileRequest, ProfileResponse, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
 import type { ChatMessage, ClientFrame, CloseReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
+import type { ImagesResponse } from '../../shared/images.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
+import type { ImagePart, SealedImage } from './images.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
-import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
+import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
 import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, setReaction, storedBody, unreadCount } from './chat.ts'
+import { imagesBefore, insertImage, readImage } from './images.ts'
 import { migrate } from './schema.ts'
+import { fitsImage, fitsText, storageUse } from './storage.ts'
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
@@ -45,6 +49,8 @@ export type RoomError =
   | 'wrong_passphrase'
   | 'joining_paused'
   | 'last_admin'
+  | 'duplicate'
+  | 'storage_full'
   | 'bad_request'
 
 export type Result<T> =
@@ -215,6 +221,10 @@ export class Room extends DurableObject<Env> {
       this.#read(socket, state, frame.seq!)
     }
     else if (frame.t === 'react' && isMessageId(frame.id) && (frame.body === null || (typeof frame.body === 'string' && SEALED_REACTION_PATTERN.test(frame.body)))) {
+      if (frame.body !== null && !fitsText(this.#sql, frame.body.length)) {
+        this.#send(socket, { t: 'rejected', id: frame.id, reason: 'storage_full' })
+        return
+      }
       const message = setReaction(this.#sql, frame.id, state.userId, frame.body)
       if (message)
         this.#broadcast({ t: 'message', message })
@@ -261,6 +271,10 @@ export class Room extends DurableObject<Env> {
       this.#send(socket, existing.sender === state.userId && storedBody(this.#sql, id) === body
         ? { t: 'message', message: existing }
         : { t: 'rejected', id, reason: 'duplicate' })
+      return
+    }
+    if (!fitsText(this.#sql, body.length)) {
+      this.#send(socket, { t: 'rejected', id, reason: 'storage_full' })
       return
     }
     const message = insertMessage(this.#sql, {
@@ -805,7 +819,38 @@ export class Room extends DurableObject<Env> {
     }))
   }
 
-  async deleteMessage(input: { passToken: string | undefined, id: string }): Promise<Result<null>> {
+  async deleteMessages(input: { passToken: string | undefined, ids: string[] }): Promise<Result<null>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const result = this.ctx.storage.transactionSync((): Result<ChatMessage[]> => {
+      const now = Date.now()
+      const pass = hash
+        ? this.#pass(hash, now)
+        : undefined
+      if (!pass)
+        return fail('not_entered')
+      const found = input.ids.map(id => findMessage(this.#sql, id)).filter(message => message !== undefined)
+      if (found.length !== input.ids.length || !found.every(message => isContent(message.kind)))
+        return fail('bad_request')
+      const present = found.filter(message => !message.deleted)
+      if (present.some(message => message.sender !== pass.user_id)) {
+        const admin = this.#admin(hash, now)
+        if (!admin.ok)
+          return admin
+      }
+      return ok(present.map(message => deleteMessage(this.#sql, message.id, message.sender === pass.user_id
+        ? 'sender'
+        : 'admin', now)))
+    })
+    if (!result.ok)
+      return result
+    for (const message of result.value)
+      this.#broadcast({ t: 'message', message })
+    return ok(null)
+  }
+
+  async addImage(input: SealedImage & { passToken: string | undefined }): Promise<Result<null>> {
     const hash = input.passToken
       ? await hashToken(input.passToken)
       : undefined
@@ -816,26 +861,48 @@ export class Room extends DurableObject<Env> {
         : undefined
       if (!pass)
         return fail('not_entered')
-      const message = findMessage(this.#sql, input.id)
-      if (!message || message.kind !== 'text')
-        return fail('bad_request')
-      if (message.deleted)
-        return ok(null)
-      const own = message.sender === pass.user_id
-      if (!own) {
-        const admin = this.#admin(hash, now)
-        if (!admin.ok)
-          return admin
+      const existing = findMessage(this.#sql, input.id)
+      if (existing) {
+        return existing.kind === 'image' && existing.sender === pass.user_id && storedBody(this.#sql, input.id) === input.body
+          ? ok(null)
+          : fail('duplicate')
       }
-      return ok(deleteMessage(this.#sql, input.id, own
-        ? 'sender'
-        : 'admin', now))
+      if (!fitsImage(this.#sql, input.body.length + input.thumbnail.byteLength + input.image.byteLength))
+        return fail('storage_full')
+      return ok(insertImage(this.#sql, { ...input, sender: pass.user_id, now }))
     })
     if (!result.ok)
       return result
     if (result.value)
       this.#broadcast({ t: 'message', message: result.value })
     return ok(null)
+  }
+
+  async images(input: { passToken: string | undefined, before: number | undefined }): Promise<Result<ImagesResponse>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    return pass
+      ? ok(imagesBefore(this.#sql, input.before))
+      : fail('not_entered')
+  }
+
+  async image(input: { passToken: string | undefined, id: string, part: ImagePart }): Promise<Result<ArrayBuffer>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    const data = readImage(this.#sql, input.id, input.part)
+    return data
+      ? ok(data)
+      : fail('not_found')
   }
 
   async profile(passToken: string | undefined): Promise<Result<ProfileResponse>> {
@@ -1139,6 +1206,7 @@ export class Room extends DurableObject<Env> {
       joiningPaused: this.#joiningPaused(),
       members,
       memberLimit: MEMBER_LIMIT,
+      storage: storageUse(this.#sql),
     }
   }
 

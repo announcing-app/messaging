@@ -41,16 +41,19 @@ export class Browser {
   readonly cookies = new Map<string, Map<string, string>>()
   userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1'
 
-  async request<T>(method: string, url: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply<T>> {
+  async fetch(method: string, url: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
     const { origin } = new URL(url)
     const jar = this.cookies.get(origin)
-    const response = await exports.default.fetch(url, {
+    return await exports.default.fetch(url, {
       method,
       headers: {
         'User-Agent': this.userAgent,
         ...(method === 'GET'
           ? {}
-          : { 'Origin': origin, 'Content-Type': 'application/json' }),
+          : { Origin: origin }),
+        ...(method === 'GET' || body instanceof FormData
+          ? {}
+          : { 'Content-Type': 'application/json' }),
         ...(jar?.size
           ? {
               Cookie: [
@@ -62,10 +65,15 @@ export class Browser {
       },
       body: body === undefined
         ? undefined
-        : typeof body === 'string'
+        : typeof body === 'string' || body instanceof FormData
           ? body
           : JSON.stringify(body),
     })
+  }
+
+  async request<T>(method: string, url: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply<T>> {
+    const { origin } = new URL(url)
+    const response = await this.fetch(method, url, body, headers)
     const setCookie = response.headers.getSetCookie()
     for (const cookie of setCookie) {
       const [pair] = cookie.split(';')
@@ -318,4 +326,36 @@ export function sealedBody(seed = 'b'): string {
 
 export function messageId(): string {
   return randomToken(16)
+}
+
+export function sealedBytes(size: number, seed = 7): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(size).fill(seed)
+  bytes[0] = 1
+  return bytes
+}
+
+export interface TestImage {
+  id: string
+  body: string
+  thumbnail: Uint8Array<ArrayBuffer>
+  image: Uint8Array<ArrayBuffer>
+}
+
+export function newImage(input: Partial<TestImage> = {}): TestImage {
+  return {
+    id: messageId(),
+    body: 'i'.repeat(124),
+    thumbnail: sealedBytes(300, 3),
+    image: sealedBytes(2000, 5),
+    ...input,
+  }
+}
+
+export function sendImage(browser: Browser, roomId: string, image: TestImage): Promise<Reply<ApiErrorBody>> {
+  const form = new FormData()
+  form.set('id', image.id)
+  form.set('body', image.body)
+  form.set('thumbnail', new Blob([image.thumbnail]))
+  form.set('image', new Blob([image.image]))
+  return browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/images`, form)
 }

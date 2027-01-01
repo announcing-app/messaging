@@ -1,6 +1,7 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { WrappedKey } from '../shared/api.ts'
 import { MASTER_KEY_VERSION, WRAPPED_KEY_PATTERN } from '../shared/api.ts'
+import { SEALED_OVERHEAD } from '../shared/images.ts'
 
 const BASE64URL = /^[\w-]+$/
 const TOKEN = /^[\w-]{43}$/
@@ -33,6 +34,15 @@ export function parseToken(value: unknown): string | undefined {
 export function parseSealed(value: unknown, pattern: RegExp): string | undefined {
   return typeof value === 'string' && pattern.test(value)
     ? value
+    : undefined
+}
+
+export async function parseSealedBytes(value: unknown, maxSize: number): Promise<ArrayBuffer | undefined> {
+  if (!(value instanceof Blob) || value.size <= SEALED_OVERHEAD || value.size > maxSize)
+    return undefined
+  const data = await value.arrayBuffer()
+  return new Uint8Array(data)[0] === MASTER_KEY_VERSION
+    ? data
     : undefined
 }
 
