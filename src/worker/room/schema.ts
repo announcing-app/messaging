@@ -55,7 +55,26 @@ const initial: Migration = (sql) => {
   `)
 }
 
-export const ROOM_MIGRATIONS: readonly Migration[] = [initial]
+const members: Migration = (sql) => {
+  sql.exec(`ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('invited', 'active', 'suspended'))`)
+  sql.exec('ALTER TABLE users ADD COLUMN name TEXT')
+  sql.exec('ALTER TABLE users ADD COLUMN position INTEGER NOT NULL DEFAULT 0')
+  sql.exec('ALTER TABLE room ADD COLUMN passphrase TEXT')
+  sql.exec(`
+    CREATE TABLE invites (
+      user_id TEXT PRIMARY KEY REFERENCES users (id),
+      id TEXT NOT NULL UNIQUE,
+      verifier_hash TEXT NOT NULL,
+      wrapped_key TEXT NOT NULL,
+      key_version INTEGER NOT NULL,
+      failures INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
+  `)
+}
+
+export const ROOM_MIGRATIONS: readonly Migration[] = [initial, members]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
   const current = storage.kv.get<number>('schema_version') ?? 0

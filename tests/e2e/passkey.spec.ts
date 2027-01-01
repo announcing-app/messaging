@@ -106,7 +106,6 @@ test.describe('creating a room', () => {
 
       authenticator.prf = 'full'
       await page.goto(room.setupUrl)
-      await page.reload()
       await page.getByTestId('create-passkey').click()
       await expect(page.getByTestId('home')).toBeVisible()
       expect(authenticator.credentials()).toHaveLength(1)
@@ -177,7 +176,6 @@ test.describe('creating a room', () => {
     await visitor.page.goto(`${room.url}/#setup=${toBase64Url(randomBytes(32))}`)
     await expect(visitor.page.getByTestId('notice')).toContainText('can no longer be used')
     await visitor.page.goto(`${room.url}/#setup=`)
-    await visitor.page.reload()
     await expect(visitor.page.getByTestId('enter')).toBeVisible()
   })
 })

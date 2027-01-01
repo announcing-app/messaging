@@ -1,0 +1,450 @@
+<script lang='ts'>
+  import type { AuthOptionsResponse } from '../../shared/api.ts'
+  import type { AdminView, Member } from '../lib/admin.ts'
+  import type { Prepared } from '../lib/entry.ts'
+  import { onDestroy, onMount } from 'svelte'
+  import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
+  import { normalizePassphrase } from '../crypto/invite.ts'
+  import { createInvite, fetchAdmin, savePassphrase } from '../lib/admin.ts'
+  import { ApiError } from '../lib/api.ts'
+  import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
+  import { passkeysAvailable } from '../lib/passkey.ts'
+  import { m } from '../paraglide/messages.js'
+  import Notice from './Notice.svelte'
+
+  const { roomId, onBack }: {
+    roomId: string
+    onBack: () => void
+  } = $props()
+
+  type Phase = 'locked' | 'unlocking' | 'ready' | 'working'
+
+  const available = passkeysAvailable()
+  let phase = $state<Phase>('locked')
+  let view = $state<AdminView>()
+  let message = $state<string>()
+  let saved = $state(false)
+  let newPassphrase = $state('')
+  let memberName = $state('')
+  let confirming = $state<string>()
+  let link = $state<{ name: string, url: string }>()
+  let copied = $state(false)
+  let masterKey: Uint8Array<ArrayBuffer> | undefined
+  let entry: Prepared<AuthOptionsResponse> | undefined
+
+  const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
+
+  function nameOf(member: Member): string {
+    return member.name ?? m.member_unnamed()
+  }
+
+  function statusOf(member: Member): string | undefined {
+    if (member.status === 'suspended')
+      return m.member_suspended()
+    if (member.status === 'active')
+      return undefined
+    return member.invite
+      ? m.member_invited()
+      : m.member_invite_closed()
+  }
+
+  function notice(error: unknown): string {
+    if (!(error instanceof ApiError))
+      return m.error_generic()
+    if (error.code === 'forbidden')
+      return m.admin_forbidden()
+    if (error.code === 'passphrase_required')
+      return m.passphrase_unset()
+    if (error.code === 'member_limit')
+      return m.invite_limit({ limit: view?.memberLimit ?? 0 })
+    return error.code === 'unknown_credential'
+      ? m.enter_unknown_passkey()
+      : m.error_generic()
+  }
+
+  async function prepare(): Promise<AuthOptionsResponse> {
+    if (!isFresh(entry))
+      entry = await prepareEntry()
+    return entry.value
+  }
+
+  function prepareQuietly() {
+    prepare().catch(() => {})
+  }
+
+  function lock(reason: string | undefined) {
+    masterKey?.fill(0)
+    masterKey = undefined
+    link = undefined
+    confirming = undefined
+    message = reason
+    phase = 'locked'
+    prepareQuietly()
+  }
+
+  async function unlock() {
+    message = undefined
+    phase = 'unlocking'
+    let key: Uint8Array<ArrayBuffer> | undefined
+    try {
+      key = await readMasterKey(roomId, await prepare())
+      entry = undefined
+    }
+    catch (error) {
+      if (error instanceof ApiError)
+        entry = undefined
+      return lock(error instanceof ApiError
+        ? notice(error)
+        : passkeyNotice(error, m.error_passkey_cancelled()))
+    }
+    if (!key)
+      return lock(m.enter_locked())
+    try {
+      view = await fetchAdmin(roomId)
+    }
+    catch (error) {
+      key.fill(0)
+      return lock(notice(error))
+    }
+    masterKey = key
+    phase = 'ready'
+  }
+
+  async function run(action: (key: Uint8Array<ArrayBuffer>) => Promise<void>) {
+    if (!masterKey)
+      return
+    message = undefined
+    saved = false
+    phase = 'working'
+    try {
+      await action(masterKey)
+      phase = 'ready'
+    }
+    catch (error) {
+      if (error instanceof ApiError && (error.code === 'auth_required' || error.code === 'not_entered'))
+        return lock(m.admin_confirm_again())
+      message = notice(error)
+      phase = 'ready'
+    }
+  }
+
+  async function changePassphrase(event: SubmitEvent) {
+    event.preventDefault()
+    const passphrase = normalizePassphrase(newPassphrase)
+    if (!passphrase) {
+      saved = false
+      message = m.passphrase_rule({ min: PASSPHRASE_MIN_LENGTH })
+      return
+    }
+    await run(async () => {
+      view = await savePassphrase(roomId, passphrase)
+      newPassphrase = ''
+      saved = true
+    })
+  }
+
+  async function invite(member: { userId: string } | { name: string }, name: string) {
+    const passphrase = view?.passphrase
+    if (!passphrase) {
+      message = m.passphrase_unset()
+      return
+    }
+    await run(async (key) => {
+      const created = await createInvite({
+        roomId,
+        masterKey: key,
+        passphrase,
+        member,
+      })
+      view = created.view
+      confirming = undefined
+      memberName = ''
+      copied = false
+      link = { name, url: created.link }
+    })
+  }
+
+  async function askAgain(userId: string) {
+    await run(async () => {
+      view = await fetchAdmin(roomId)
+      confirming = userId
+    })
+  }
+
+  async function inviteNew(event: SubmitEvent) {
+    event.preventDefault()
+    const name = normalizeMemberName(memberName)
+    if (!name) {
+      saved = false
+      message = m.invite_name_invalid({ max: MEMBER_NAME_MAX_LENGTH })
+      return
+    }
+    await invite({ name }, name)
+  }
+
+  async function copy() {
+    if (!link)
+      return
+    try {
+      await navigator.clipboard.writeText(link.url)
+      copied = true
+    }
+    catch {
+      copied = false
+    }
+  }
+
+  onMount(prepareQuietly)
+
+  onDestroy(() => masterKey?.fill(0))
+</script>
+
+<div class='screen' data-testid='admin' data-phase={phase}>
+  <header>
+    <button type='button' class='secondary' data-testid='admin-back' onclick={onBack}>{m.settings_back()}</button>
+    <h1>{m.admin_title()}</h1>
+  </header>
+
+  {#if !view || phase === 'locked' || phase === 'unlocking'}
+    <section>
+      <p>{m.admin_locked_body()}</p>
+      {#if !available}
+        <Notice>{m.error_passkeys_missing()}</Notice>
+      {:else if message}
+        <Notice>{message}</Notice>
+      {/if}
+      <button type='button' data-testid='unlock-admin' disabled={phase !== 'locked' || !available} onclick={unlock}>{m.enter_button()}</button>
+    </section>
+  {:else if link}
+    <section data-testid='invite-created'>
+      <h2>{m.invite_link_title({ name: link.name })}</h2>
+      <p>{m.invite_link_body()}</p>
+      <p class='value link' data-testid='invite-link'>{link.url}</p>
+      <button type='button' data-testid='copy-invite' onclick={copy}>{m.invite_copy()}</button>
+      {#if copied}
+        <p class='done' role='status' data-testid='invite-copied'>{m.invite_copied()}</p>
+      {/if}
+      <p>{m.invite_link_once()}</p>
+      <button type='button' class='secondary' data-testid='invite-done' onclick={() => link = undefined}>{m.invite_done()}</button>
+    </section>
+  {:else}
+    {#if message}
+      <Notice>{message}</Notice>
+    {/if}
+
+    <section>
+      <h2>{m.passphrase_title()}</h2>
+      <p>{m.passphrase_body()}</p>
+      {#if view.passphrase}
+        <p class='label'>{m.passphrase_current()}</p>
+        <p class='value' data-testid='passphrase-current'>{view.passphrase}</p>
+      {:else}
+        <p class='value' data-testid='passphrase-unset'>{m.passphrase_unset()}</p>
+      {/if}
+      <form onsubmit={changePassphrase}>
+        <label>
+          <span>{view.passphrase
+            ? m.passphrase_new_label()
+            : m.passphrase_label()}</span>
+          <input
+            type='text'
+            bind:value={newPassphrase}
+            data-testid='passphrase-input'
+            autocomplete='off'
+            autocapitalize='off'
+            autocorrect='off'
+            spellcheck='false'
+            required
+          />
+        </label>
+        <p class='note'>
+          {m.passphrase_rule({ min: PASSPHRASE_MIN_LENGTH })}
+          {#if view.passphrase}
+            {m.passphrase_change_note()}
+          {/if}
+        </p>
+        <button type='submit' data-testid='save-passphrase' disabled={phase !== 'ready'}>{m.passphrase_save()}</button>
+      </form>
+      {#if saved}
+        <p class='done' role='status' data-testid='passphrase-saved'>{m.passphrase_saved()}</p>
+      {/if}
+    </section>
+
+    <section>
+      <h2>{m.members_title()}</h2>
+      <p data-testid='member-count'>{m.members_count({ count: view.members.length, limit: view.memberLimit })}</p>
+      <ul data-testid='members'>
+        {#each view.members as member (member.userId)}
+          <li data-testid='member' data-status={member.status}>
+            <div class='who'>
+              <span class='name'>{nameOf(member)}</span>
+              <span class='tags'>
+                {#if member.userId === view.userId}
+                  <span>{m.member_you()}</span>
+                {/if}
+                {#if member.admin}
+                  <span>{m.member_admin()}</span>
+                {/if}
+                {#if statusOf(member)}
+                  <span>{statusOf(member)}</span>
+                {/if}
+              </span>
+            </div>
+            {#if member.userId !== view.userId && confirming !== member.userId}
+              <button
+                type='button'
+                class='secondary'
+                data-testid='reinvite'
+                disabled={phase !== 'ready' || !view.passphrase}
+                onclick={() => askAgain(member.userId)}
+              >{m.member_reinvite()}</button>
+            {/if}
+            {#if confirming === member.userId}
+              <div class='confirm' data-testid='reinvite-confirm'>
+                <p>
+                  {member.status === 'active'
+                    ? m.reinvite_active_warning({
+                      name: nameOf(member),
+                    })
+                    : m.reinvite_pending_warning({
+                      name: nameOf(member),
+                    })}
+                </p>
+                <button type='button' data-testid='reinvite-yes' disabled={phase !== 'ready'} onclick={() => invite({ userId: member.userId }, nameOf(member))}>{m.reinvite_confirm()}</button>
+                <button type='button' class='secondary' data-testid='reinvite-no' onclick={() => confirming = undefined}>{m.cancel()}</button>
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    <section>
+      <h2>{m.invite_title()}</h2>
+      {#if full}
+        <p data-testid='member-limit'>{m.invite_limit({ limit: view.memberLimit })}</p>
+      {:else}
+        <form onsubmit={inviteNew}>
+          <label>
+            <span>{m.invite_name_label()}</span>
+            <input type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
+          </label>
+          <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
+          <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
+        </form>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+<style>
+  .screen,
+  section,
+  form {
+    display: grid;
+    gap: 1rem;
+  }
+
+  .screen {
+    gap: 2rem;
+  }
+
+  header {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 1.5rem;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1.125rem;
+    overflow-wrap: anywhere;
+  }
+
+  p {
+    margin: 0;
+    color: var(--color-text-muted);
+  }
+
+  label {
+    display: grid;
+    gap: 0.375rem;
+    font-weight: 600;
+  }
+
+  .label {
+    margin-bottom: -0.75rem;
+    font-size: 0.875rem;
+  }
+
+  .note {
+    font-size: 0.875rem;
+  }
+
+  .value {
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius);
+    background: var(--color-surface);
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+  }
+
+  .link {
+    font-size: 0.875rem;
+    user-select: all;
+  }
+
+  .done {
+    color: var(--color-text);
+    font-weight: 600;
+  }
+
+  ul {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--color-border);
+  }
+
+  .who {
+    display: grid;
+    gap: 0.125rem;
+    min-width: 0;
+  }
+
+  .name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+  }
+
+  .confirm {
+    display: grid;
+    gap: 0.75rem;
+    justify-items: start;
+    width: 100%;
+  }
+</style>

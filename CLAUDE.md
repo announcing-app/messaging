@@ -54,11 +54,13 @@ The `verify` skill explains how to read failures.
 
 ## Keys
 
-- The passkey's PRF output and the room's master key never leave the browser. The server stores only the master key wrapped for each passkey.
-- The browser keeps the master key as a non-extractable `CryptoKey`. The raw bytes exist only while a passkey is being added: the member authenticates with an existing passkey, the bytes are unwrapped, wrapped again for the new passkey, and zeroed.
-- The server accepts a new passkey only from an entry pass that was issued by a passkey authentication within the last ten minutes (`RECENT_AUTH_LIFETIME`). Use the same check for other actions that need a fresh confirmation.
+- The passkey's PRF output and the room's master key never leave the browser. The server stores only the master key wrapped for each passkey and for each unused invitation.
+- The browser keeps the master key as a non-extractable `CryptoKey`. The raw bytes exist in three situations and are zeroed afterwards: while a passkey is being added, while the admin area is open (to wrap the key for invitations), and while a person joins from an invitation. In the first two the member authenticates with a passkey first and the bytes are unwrapped from the server's copy.
+- An invitation link carries a secret after `#`, which is never sent. The invitation's identifier, and together with the passphrase a verifier and a wrapping key, are derived from it in `src/client/crypto/invite.ts`. The server sees the identifier and the verifier, and stores only a hash of the verifier. The passphrase itself is never sent.
+- Text that the server must not read (usernames, the passphrase) is sealed with `src/client/crypto/sealed.ts`, which pads it to a fixed size so that the length is hidden too.
+- The server accepts a new passkey only from an entry pass that was issued by a passkey authentication within the last ten minutes (`RECENT_AUTH_LIFETIME`). Use the same check for other actions that need a fresh confirmation. Admin actions go through `#admin` in the `Room` object, which requires an admin's entry pass with that fresh authentication.
 - `src/client/lib/passkey.ts` builds the JSON sent to the server by hand. Do not use `credential.toJSON()`: it includes the PRF output.
-- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts` pins them. To change one, add a new version next to the old one.
+- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts`, `invite.test.ts` and `sealed.test.ts` pin them. To change one, add a new version next to the old one.
 
 ## Testing
 

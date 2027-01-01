@@ -30,6 +30,12 @@ export function parseToken(value: unknown): string | undefined {
     : undefined
 }
 
+export function parseSealed(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === 'string' && pattern.test(value)
+    ? value
+    : undefined
+}
+
 export function parseWrappedKey(value: unknown): WrappedKey | undefined {
   if (!isObject(value) || value.keyVersion !== MASTER_KEY_VERSION)
     return undefined

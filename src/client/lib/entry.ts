@@ -25,7 +25,7 @@ export interface Prepared<T> {
   staleAt: number
 }
 
-function prepared<T extends { expiresIn: number }>(value: T): Prepared<T> {
+export function prepared<T extends { expiresIn: number }>(value: T): Prepared<T> {
   return { value, staleAt: Date.now() + value.expiresIn - FRESHNESS_MARGIN }
 }
 
