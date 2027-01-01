@@ -3,3 +3,8 @@ node_modules/
 .dev.vars
 .env
 .env.*
+.cloudflare/
+dist/
+test-results/
+playwright-report/
+*.tsbuildinfo

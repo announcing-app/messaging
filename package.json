@@ -1,0 +1,45 @@
+{
+  "name": "messaging",
+  "type": "module",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "gen": "cf workers types && paraglide-js compile --project ./project.inlang --outdir ./src/client/paraglide --strategy localStorage preferredLanguage baseLocale",
+    "lint": "eslint .",
+    "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm e2e"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
+    "hono": "^5.0.7"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "^11.0.0",
+    "@cloudflare/vite-plugin": "^2.2.3",
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@inlang/paraglide-js": "^3.5.2",
+    "@inlang/plugin-message-format": "^4.6.4",
+    "@playwright/test": "^1.66.1",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/node": "^24.0.0",
+    "cf": "^1.4.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-svelte": "^3.26.0",
+    "svelte": "^5.64.0",
+    "svelte-check": "^4.8.2",
+    "svelte-eslint-parser": "^1.1.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
