@@ -13,6 +13,7 @@ import type {
   SiteResponse,
   WrappedKey,
 } from '../../../src/shared/api.ts'
+import type { ServerFrame } from '../../../src/shared/chat.ts'
 import type { SoftAuthenticator } from '../../support/authenticator/core/index.ts'
 import { exports } from 'cloudflare:workers'
 import { randomToken } from '../../../src/shared/base64url.ts'
@@ -230,4 +231,91 @@ export async function addMember(adminBrowser: Browser, roomId: string): Promise<
   if (reply.status !== 200)
     throw new Error(`Joining failed with ${reply.status}`)
   return member
+}
+
+export class ChatSocket {
+  readonly #socket: WebSocket
+  readonly #frames: ServerFrame[] = []
+  readonly #waiting: ((frame: ServerFrame) => void)[] = []
+  readonly closed: Promise<number>
+
+  constructor(socket: WebSocket) {
+    this.#socket = socket
+    this.closed = new Promise((resolve) => {
+      socket.addEventListener('close', event => resolve(event.code))
+    })
+    socket.addEventListener('message', (event) => {
+      const frame = JSON.parse(String(event.data)) as ServerFrame
+      const waiter = this.#waiting.shift()
+      if (waiter)
+        waiter(frame)
+      else
+        this.#frames.push(frame)
+    })
+    socket.accept()
+  }
+
+  next(): Promise<ServerFrame> {
+    const frame = this.#frames.shift()
+    return frame
+      ? Promise.resolve(frame)
+      : new Promise(resolve => this.#waiting.push(resolve))
+  }
+
+  async expect<T extends ServerFrame['t']>(type: T): Promise<Extract<ServerFrame, { t: T }>> {
+    const frame = await this.next()
+    if (frame.t !== type)
+      throw new Error(`Expected a "${type}" frame, received ${JSON.stringify(frame)}`)
+    return frame as Extract<ServerFrame, { t: T }>
+  }
+
+  pending(): number {
+    return this.#frames.length
+  }
+
+  send(frame: unknown): void {
+    this.#socket.send(typeof frame === 'string'
+      ? frame
+      : JSON.stringify(frame))
+  }
+
+  close(): void {
+    this.#socket.close()
+  }
+}
+
+export async function upgrade(browser: Browser, roomId: string, options: { rev?: number, origin?: string } = {}): Promise<Response> {
+  const origin = roomOrigin(roomId)
+  const jar = browser.cookies.get(origin)
+  return await exports.default.fetch(`${origin}/api/room/socket${options.rev === undefined
+    ? ''
+    : `?rev=${options.rev}`}`, {
+    headers: {
+      'Upgrade': 'websocket',
+      'Origin': options.origin ?? origin,
+      'User-Agent': browser.userAgent,
+      ...(jar?.size
+        ? {
+            Cookie: [
+              ...jar,
+            ].map(([name, value]) => `${name}=${value}`).join('; '),
+          }
+        : {}),
+    },
+  })
+}
+
+export async function connect(browser: Browser, roomId: string, rev?: number): Promise<ChatSocket> {
+  const response = await upgrade(browser, roomId, { rev })
+  if (response.status !== 101 || !response.webSocket)
+    throw new Error(`The socket was refused with ${response.status}`)
+  return new ChatSocket(response.webSocket)
+}
+
+export function sealedBody(seed = 'b'): string {
+  return seed.repeat(88)
+}
+
+export function messageId(): string {
+  return randomToken(16)
 }
