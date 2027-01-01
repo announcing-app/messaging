@@ -15,6 +15,7 @@
   import { errorCode, post as postJson } from '../lib/api.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
+  import { linkify } from '../lib/linkify.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { fetchIcon, iconUrl } from '../lib/profile.ts'
   import { openConnection } from '../lib/socket.ts'
@@ -23,13 +24,14 @@
   import { getLocale } from '../paraglide/runtime.js'
   import Avatar from './Avatar.svelte'
 
-  const { roomId, session, hidden, onSettings, onAdmin, onRole, onEnded }: {
+  const { roomId, session, hidden, onSettings, onAdmin, onRole, onMembers, onEnded }: {
     roomId: string
     session: RoomSession
     hidden: boolean
     onSettings: () => void
     onAdmin: () => void
     onRole: (admin: boolean) => void
+    onMembers: () => void
     onEnded: () => void
   } = $props()
 
@@ -455,6 +457,7 @@
       loadIcons(frame.members)
       members = frame.members
       showRole(frame.members)
+      onMembers()
     }
     else if (frame.t === 'rejected') {
       outgoing = outgoing.map(item => item.id === frame.id
@@ -708,7 +711,7 @@
                   {:else if row.text === undefined}
                     <p class='bubble unreadable' data-testid='message-text'>{m.chat_unreadable()}</p>
                   {:else}
-                    <p class='bubble' data-testid='message-text'>{row.text}</p>
+                    <p class='bubble' data-testid='message-text'>{#each linkify(row.text) as part, index (index)}{#if part.href}<a href={part.href} target='_blank' rel='noopener noreferrer'>{part.text}</a>{:else}{part.text}{/if}{/each}</p>
                   {/if}
                   <p class='meta'>
                     {#if row.state === 'sending'}
@@ -1026,6 +1029,11 @@
   .mine .bubble {
     background: var(--color-own-message);
     color: var(--color-on-accent);
+  }
+
+  .bubble a {
+    color: inherit;
+    text-decoration: underline;
   }
 
   .bubble.unreadable {

@@ -24,6 +24,7 @@
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin'>('home')
   let left = $state(false)
+  let memberChanges = $state(0)
 
   function clearSetupLink() {
     if (setupToken)
@@ -93,7 +94,7 @@
   {#if view === 'settings'}
     <Settings roomId={props.roomId} userId={session.userId} onBack={() => view = 'home'} onLeft={afterLeaving} />
   {:else if view === 'admin' && session.admin}
-    <Admin roomId={props.roomId} onBack={() => view = 'home'} onRoleLost={withoutRole} />
+    <Admin roomId={props.roomId} changes={memberChanges} onBack={() => view = 'home'} onRoleLost={withoutRole} />
   {/if}
   <Chat
     roomId={props.roomId}
@@ -102,6 +103,7 @@
     onSettings={() => view = 'settings'}
     onAdmin={() => view = 'admin'}
     onRole={showRole}
+    onMembers={() => memberChanges++}
     onEnded={ended}
   />
 {:else if left}

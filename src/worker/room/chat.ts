@@ -78,6 +78,8 @@ export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: 
     input.now,
     nextRev(sql),
   ).one()
+  if (input.kind === 'joined')
+    sql.exec('UPDATE users SET read_seq = ? WHERE id = ? AND read_seq = 0', row.seq, input.target)
   return toMessage(row)
 }
 

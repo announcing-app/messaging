@@ -367,7 +367,7 @@ describe('the read position', () => {
 
     const phone = await connect(member.browser, roomId)
     const laptop = await connect(member.browser, roomId)
-    expect(await phone.expect('hello')).toMatchObject({ readSeq: 0, unread: 4 })
+    expect(await phone.expect('hello')).toMatchObject({ readSeq: 1, unread: 3 })
     await laptop.expect('hello')
     phone.send({ t: 'read', seq: 2 })
     expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
@@ -389,6 +389,36 @@ describe('the read position', () => {
     expect(await own.expect('hello')).toMatchObject({ readSeq: 0, unread: 2 })
     for (const socket of [a, phone, laptop, again, own])
       socket.close()
+  })
+
+  it('starts after what was said before a member first joined, and is kept when they are invited again', async () => {
+    const { owner, roomId } = await room()
+    const say = async () => {
+      const socket = await connect(owner, roomId)
+      await socket.expect('hello')
+      socket.send({
+        t: 'send',
+        id: messageId(),
+        body: sealedBody(),
+      })
+      await socket.expect('message')
+      socket.close()
+    }
+    await say()
+    await say()
+
+    const member = await addMember(owner, roomId)
+    const first = await connect(member.browser, roomId)
+    expect(await first.expect('hello')).toMatchObject({ readSeq: 3, unread: 0 })
+    first.close()
+    await say()
+
+    const again = await invite(owner, roomId, member.userId)
+    const replacement = new Browser()
+    expect((await join(replacement, new SoftAuthenticator(), roomId, again)).status).toBe(200)
+    const second = await connect(replacement, roomId)
+    expect(await second.expect('hello')).toMatchObject({ readSeq: 3, unread: 2 })
+    second.close()
   })
 })
 
@@ -546,11 +576,11 @@ describe('deleting', () => {
     const second = await write(a, 'y')
     await write(a, 'z')
     b.close()
-    expect((await connect(member.browser, roomId).then(socket => socket.expect('hello'))).unread).toBe(4)
+    expect((await connect(member.browser, roomId).then(socket => socket.expect('hello'))).unread).toBe(3)
 
     expect((await remove(owner, second)).status).toBe(200)
     const back = await (await connect(member.browser, roomId, 4)).expect('hello')
-    expect(back).toMatchObject({ rev: 5, reset: false, unread: 3 })
+    expect(back).toMatchObject({ rev: 5, reset: false, unread: 2 })
     expect(back.messages).toEqual([
       {
         seq: 3,
@@ -665,7 +695,7 @@ describe('reacting', () => {
     expect(a.pending()).toBe(0)
 
     const hello = await (await connect(member.browser, roomId)).expect('hello')
-    expect(hello.unread).toBe(2)
+    expect(hello.unread).toBe(1)
     a.close()
     b.close()
   })

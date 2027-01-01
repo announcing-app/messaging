@@ -36,6 +36,8 @@ test.describe('talking', () => {
     const { admin, member } = await roomOfTwo(device, 'Two of us')
     await expect(admin.page.getByTestId('system-message')).toHaveText('Hana joined.')
     await expect(member.page.getByTestId('system-message')).toHaveText('Hana joined.')
+    await expect(member.page.getByTestId('unread-mark')).toHaveCount(0)
+    await expect(member.page).toHaveTitle('Two of us')
     await expect(admin.page.getByTestId('chat-empty')).toHaveCount(0)
     await expect(admin.page.getByTestId('send')).toBeDisabled()
     await admin.page.getByTestId('message-input').fill('   ')
@@ -343,6 +345,26 @@ test.describe('talking', () => {
     await expect(admin.page.getByTestId('home')).toHaveAttribute('data-link', 'open')
     await sendMessage(admin.page, 'removed, thanks')
     await expect(texts(member.page)).toHaveText(['An admin deleted this message.', 'removed, thanks'])
+  })
+
+  test('a web address in a message is a link that opens elsewhere, and nothing else is', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Links')
+    const text = 'Map: https://example.com/maps?a=1&b=2. Not links: javascript:alert(1) <b>bold</b> example.org'
+    await sendMessage(admin.page, text)
+    for (const page of [admin.page, member.page]) {
+      const message = page.getByTestId('message-text')
+      await expect(message).toHaveText(text)
+      const link = message.getByRole('link')
+      await expect(link).toHaveCount(1)
+      await expect(link).toHaveText('https://example.com/maps?a=1&b=2')
+      await expect(link).toHaveAttribute('href', 'https://example.com/maps?a=1&b=2')
+      await expect(link).toHaveAttribute('target', '_blank')
+      await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      await expect(message.locator('b')).toHaveCount(0)
+    }
+    await sendMessage(member.page, `https://example.com/${'long-path/'.repeat(30)}`)
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+    expect(await horizontalOverflow(member.page)).toBe(0)
   })
 
   test('members react to a message with one emoji each', async ({ device }) => {

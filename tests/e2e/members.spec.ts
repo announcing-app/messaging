@@ -5,6 +5,21 @@ import { site } from './support/site.ts'
 const PASSPHRASE = 'correct horse battery'
 
 test.describe('managing members', () => {
+  test('the member list follows the room while it is open', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Live list', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    const row = admin.page.getByTestId('member').nth(1)
+    await expect(row).toHaveAttribute('data-status', 'invited')
+    await expect(row).toContainText('Invited, not joined yet')
+
+    await join(await device(), link, PASSPHRASE)
+    await expect(row).toHaveAttribute('data-status', 'active')
+    await expect(row).not.toContainText('Invited')
+    await expect(admin.page.getByTestId('member-count')).toContainText('2')
+    await expect(admin.page.getByTestId('notice')).toHaveCount(0)
+  })
+
   test('an admin renames members, including themselves', async ({ device }) => {
     const admin = await device()
     await openRoomWithPassphrase(admin, 'Names', PASSPHRASE)
