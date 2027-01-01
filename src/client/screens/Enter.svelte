@@ -4,7 +4,8 @@
   import { onMount } from 'svelte'
   import { ApiError } from '../lib/api.ts'
   import { enterRoom, isFresh, prepareEntry } from '../lib/entry.ts'
-  import { passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
+  import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import { roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
@@ -59,9 +60,7 @@
           : m.error_generic()
       }
       else {
-        message = passkeyFailure(error) === 'cancelled'
-          ? m.enter_no_passkey()
-          : m.error_generic()
+        message = passkeyNotice(error, m.enter_no_passkey())
       }
     }
     busy = false

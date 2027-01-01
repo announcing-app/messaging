@@ -5,7 +5,8 @@
   import { onMount } from 'svelte'
   import { ApiError } from '../lib/api.ts'
   import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
-  import { passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
+  import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Notice from './Notice.svelte'
 
@@ -31,9 +32,9 @@
       phase = 'unavailable'
       return
     }
-    message = error instanceof ApiError || passkeyFailure(error) !== 'cancelled'
+    message = error instanceof ApiError
       ? m.error_generic()
-      : m.error_passkey_cancelled()
+      : passkeyNotice(error, m.error_passkey_cancelled())
     phase = 'ready'
   }
 
@@ -79,9 +80,7 @@
       keyMaterial = await readKeyMaterial(current, passkey)
     }
     catch (error) {
-      message = passkeyFailure(error) === 'cancelled'
-        ? m.error_passkey_cancelled()
-        : m.error_generic()
+      message = passkeyNotice(error, m.error_passkey_cancelled())
       phase = 'confirm'
       return
     }

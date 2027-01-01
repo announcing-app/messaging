@@ -365,6 +365,12 @@ test.describe('opening a room from the base domain', () => {
   })
 })
 
+test('a browser that cannot offer passkeys says so', async ({ page }) => {
+  await page.goto(site.base)
+  await page.getByTestId('open-room').click()
+  await expect(page.getByTestId('notice')).toContainText('This browser cannot use passkeys')
+})
+
 test.describe('Japanese', () => {
   test('creating and entering a room is shown in Japanese', async ({ device }) => {
     const { page, context } = await device({ locale: 'ja-JP' })

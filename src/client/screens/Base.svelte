@@ -3,7 +3,8 @@
   import { normalizeRoomName, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { post } from '../lib/api.ts'
   import { findRoom } from '../lib/entry.ts'
-  import { passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
+  import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import { roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
@@ -27,9 +28,7 @@
       openMessage = m.base_open_failed()
     }
     catch (error) {
-      openMessage = passkeyFailure(error) === 'cancelled'
-        ? m.base_open_failed()
-        : m.error_generic()
+      openMessage = passkeyNotice(error, m.base_open_failed())
     }
     busy = false
   }
