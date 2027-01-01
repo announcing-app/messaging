@@ -1,18 +1,21 @@
 <script lang='ts'>
-  import type { AddPasskeyOptionsResponse, PasskeysResponse } from '../../shared/api.ts'
+  import type { AddPasskeyOptionsResponse, PasskeysResponse, PassSummary } from '../../shared/api.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
   import { PASSKEY_LIMIT } from '../../shared/api.ts'
   import { ApiError } from '../lib/api.ts'
-  import { discardPasskey, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey } from '../lib/entry.ts'
+  import { discardPasskey, fetchPasses, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey, revokeOwnPass } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { createPasskey, passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
+  import Devices from './Devices.svelte'
+  import Leave from './Leave.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, onBack }: {
+  const { roomId, onBack, onLeft }: {
     roomId: string
     onBack: () => void
+    onLeft: () => void
   } = $props()
 
   type Phase = 'ready' | 'working' | 'confirm'
@@ -28,6 +31,8 @@
   let passkeys = $state<PasskeysResponse>()
   let message = $state<string>()
   let added = $state(false)
+  let passes = $state<PassSummary[]>()
+  let revoking = $state(false)
   let pending: Pending | undefined
 
   const full = $derived(passkeys !== undefined && passkeys.count >= passkeys.limit)
@@ -126,9 +131,21 @@
     await confirm()
   }
 
+  async function signOut(passId: number) {
+    revoking = true
+    try {
+      passes = (await revokeOwnPass(passId)).passes
+    }
+    catch {
+      message = m.error_generic()
+    }
+    revoking = false
+  }
+
   onMount(async () => {
     try {
       passkeys = await fetchPasskeys()
+      passes = (await fetchPasses()).passes
     }
     catch {
       message = m.error_generic()
@@ -169,6 +186,16 @@
       <button type='button' data-testid='add-passkey' disabled={phase !== 'ready' || !available || !passkeys || full} onclick={add}>{m.passkeys_add_button()}</button>
     {/if}
   </section>
+
+  {#if passes}
+    <section>
+      <h2>{m.devices_title()}</h2>
+      <p>{m.devices_body()}</p>
+      <Devices {passes} busy={revoking} onRevoke={signOut} />
+    </section>
+  {/if}
+
+  <Leave {roomId} {onLeft} />
 </div>
 
 <style>
