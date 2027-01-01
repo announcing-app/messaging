@@ -9,6 +9,7 @@ import type {
   SetPassphraseRequest,
   SetRoleRequest,
 } from '../../shared/api.ts'
+import type { StorageUse } from '../../shared/images.ts'
 import type { TextContext } from '../crypto/sealed.ts'
 import { newUserId } from '../../shared/handle.ts'
 import { deriveInviteAccess, inviteIdOf, newInviteSecret, wrapMasterKeyForInvite } from '../crypto/invite.ts'
@@ -27,6 +28,7 @@ export interface AdminView {
   joiningPaused: boolean
   members: Member[]
   memberLimit: number
+  storage: StorageUse
 }
 
 async function roomKey(): Promise<CryptoKey> {
@@ -58,6 +60,7 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
       name: await reveal(key, { purpose: 'username', roomId, id: member.userId }, member.name),
     }))),
     memberLimit: state.memberLimit,
+    storage: state.storage,
   }
 }
 

@@ -4,21 +4,24 @@
   import type { Prepared } from '../lib/entry.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
+  import { STORAGE_WARNING } from '../../shared/images.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
   import { createInvite, fetchAdmin, renameMember, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
+  import { formatSize } from '../lib/format.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import AdminMember from './AdminMember.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, changes, onBack, onRoleLost }: {
+  const { roomId, changes, onBack, onRoleLost, onImages }: {
     roomId: string
     changes: number
     onBack: () => void
     onRoleLost: () => void
+    onImages: () => void
   } = $props()
 
   type Phase = 'locked' | 'unlocking' | 'ready' | 'working'
@@ -40,6 +43,10 @@
   const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
   const selected = $derived(view?.members.find(member => member.userId === selectedId))
   const loneAdmin = $derived(view !== undefined && view.members.filter(member => member.admin && member.status === 'active').length < 2)
+
+  const filled = $derived(view
+    ? view.storage.used / view.storage.capacity
+    : 0)
 
   function nameOf(member: Member): string {
     return member.name ?? m.member_unnamed()
@@ -336,6 +343,24 @@
       {/if}
     </section>
 
+    <section data-testid='storage'>
+      <h2>{m.storage_title()}</h2>
+      <p data-testid='storage-use'>{m.storage_use({
+        used: formatSize(view.storage.used),
+        capacity: formatSize(view.storage.capacity),
+      })}</p>
+      <div class={[
+        'meter',
+        { low: filled >= STORAGE_WARNING },
+      ]} aria-hidden='true'>
+        <span style:width='{Math.min(filled, 1) * 100}%'></span>
+      </div>
+      {#if filled >= STORAGE_WARNING}
+        <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
+      {/if}
+      <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
+    </section>
+
     <section>
       <h2>{m.members_title()}</h2>
       <p data-testid='member-count'>{m.members_count({ count: view.members.length, limit: view.memberLimit })}</p>
@@ -461,6 +486,23 @@
   .done {
     color: var(--color-text);
     font-weight: 600;
+  }
+
+  .meter {
+    height: 0.5rem;
+    overflow: hidden;
+    border-radius: 0.25rem;
+    background: var(--color-surface);
+  }
+
+  .meter span {
+    display: block;
+    height: 100%;
+    background: var(--color-accent);
+  }
+
+  .meter.low span {
+    background: var(--color-danger);
   }
 
   ul {
