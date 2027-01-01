@@ -36,23 +36,17 @@ async function wrappingKey(prf: BufferSource): Promise<CryptoKey> {
   )
 }
 
-async function importMasterKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+export async function importMasterKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   if (raw.byteLength !== MASTER_KEY_LENGTH)
     throw new TypeError('Unexpected master key length')
   return await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey'])
 }
 
-export async function wrapMasterKey(raw: Uint8Array<ArrayBuffer>, prf: BufferSource, binding: KeyBinding): Promise<WrappedKey> {
+export async function encryptMasterKey(raw: Uint8Array<ArrayBuffer>, key: CryptoKey, additionalData: Uint8Array<ArrayBuffer>): Promise<WrappedKey> {
+  if (raw.byteLength !== MASTER_KEY_LENGTH)
+    throw new TypeError('Unexpected master key length')
   const iv = randomBytes(IV_LENGTH)
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv,
-      additionalData: bindingData(binding, MASTER_KEY_VERSION),
-    },
-    await wrappingKey(prf),
-    raw,
-  ))
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, raw))
   const data = new Uint8Array(iv.length + ciphertext.length)
   data.set(iv)
   data.set(ciphertext, iv.length)
@@ -60,6 +54,23 @@ export async function wrapMasterKey(raw: Uint8Array<ArrayBuffer>, prf: BufferSou
     keyVersion: MASTER_KEY_VERSION,
     data: toBase64Url(data),
   }
+}
+
+export async function decryptMasterKey(wrapped: WrappedKey, key: CryptoKey, additionalData: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const data = fromBase64Url(wrapped.data)
+  return new Uint8Array(await crypto.subtle.decrypt(
+    {
+      name: 'AES-GCM',
+      iv: data.subarray(0, IV_LENGTH),
+      additionalData,
+    },
+    key,
+    data.subarray(IV_LENGTH),
+  ))
+}
+
+export async function wrapMasterKey(raw: Uint8Array<ArrayBuffer>, prf: BufferSource, binding: KeyBinding): Promise<WrappedKey> {
+  return await encryptMasterKey(raw, await wrappingKey(prf), bindingData(binding, MASTER_KEY_VERSION))
 }
 
 export async function createMasterKey(prf: BufferSource, binding: KeyBinding): Promise<{ key: CryptoKey, wrapped: WrappedKey }> {
@@ -78,16 +89,7 @@ export async function createMasterKey(prf: BufferSource, binding: KeyBinding): P
 export async function unwrapMasterKeyBytes(wrapped: WrappedKey, prf: BufferSource, binding: KeyBinding): Promise<Uint8Array<ArrayBuffer>> {
   if (wrapped.keyVersion !== MASTER_KEY_VERSION)
     throw new TypeError('Unsupported key version')
-  const data = fromBase64Url(wrapped.data)
-  return new Uint8Array(await crypto.subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: data.subarray(0, IV_LENGTH),
-      additionalData: bindingData(binding, wrapped.keyVersion),
-    },
-    await wrappingKey(prf),
-    data.subarray(IV_LENGTH),
-  ))
+  return await decryptMasterKey(wrapped, await wrappingKey(prf), bindingData(binding, wrapped.keyVersion))
 }
 
 export async function unwrapMasterKey(wrapped: WrappedKey, prf: BufferSource, binding: KeyBinding): Promise<CryptoKey> {

@@ -2,6 +2,13 @@ import type { RoomLocation } from './location.ts'
 
 export const ROOM_NAME_MAX_LENGTH = 40
 export const PASSKEY_LIMIT = 5
+export const MEMBER_LIMIT = 50
+export const MEMBER_NAME_MAX_LENGTH = 40
+export const INVITE_FAILURE_LIMIT = 10
+export const PASSPHRASE_MIN_LENGTH = 8
+export const PASSPHRASE_MAX_LENGTH = 100
+export const SEALED_NAME_PATTERN = /^[\w-]{254}$/
+export const SEALED_PASSPHRASE_PATTERN = /^[\w-]{574}$/
 export const MASTER_KEY_VERSION = 1
 export const WRAPPED_KEY_PATTERN = /^[\w-]{80}$/
 
@@ -129,6 +136,107 @@ export interface AddPasskeyFinishRequest {
   wrappedKey: WrappedKey
 }
 
+export type MemberStatus = 'invited' | 'active' | 'suspended'
+
+export interface PassSummary {
+  id: number
+  device: string
+  createdAt: number
+  lastUsedAt: number
+  current: boolean
+}
+
+export interface PassesResponse {
+  passes: PassSummary[]
+}
+
+export interface RevokePassRequest {
+  passId: number
+}
+
+export interface AdminMember {
+  userId: string
+  name: string | null
+  admin: boolean
+  status: MemberStatus
+  invite: { expiresAt: number, failures: number } | null
+  passes: PassSummary[]
+}
+
+export interface AdminState {
+  userId: string
+  passphrase: string | null
+  joiningPaused: boolean
+  members: AdminMember[]
+  memberLimit: number
+}
+
+export interface RenameMemberRequest {
+  userId: string
+  name: string
+}
+
+export interface MemberRequest {
+  userId: string
+}
+
+export interface SetRoleRequest {
+  userId: string
+  admin: boolean
+}
+
+export interface RevokeMemberPassRequest {
+  userId: string
+  passId: number
+}
+
+export interface SetJoiningRequest {
+  paused: boolean
+}
+
+export interface SetPassphraseRequest {
+  passphrase: string
+}
+
+export interface CreateInviteRequest {
+  userId: string
+  name?: string
+  inviteId: string
+  verifier: string
+  wrappedKey: WrappedKey
+}
+
+export interface InvitePeekRequest {
+  inviteId: string
+}
+
+export interface InvitePeekResponse {
+  roomName: string
+}
+
+export interface InviteOpenRequest {
+  inviteId: string
+  verifier: string
+}
+
+export interface InviteOpenResponse {
+  options: CreationOptionsJSON
+  userId: string
+  wrappedKey: WrappedKey
+  expiresIn: number
+}
+
+export interface InviteFinishRequest {
+  inviteId: string
+  verifier: string
+  credential: RegistrationJSON
+  wrappedKey: WrappedKey
+}
+
+export interface InviteFinishResponse {
+  session: RoomSession
+}
+
 export type ApiErrorCode =
   | 'not_found'
   | 'bad_origin'
@@ -142,10 +250,30 @@ export type ApiErrorCode =
   | 'not_entered'
   | 'auth_required'
   | 'passkey_limit'
+  | 'forbidden'
+  | 'passphrase_required'
+  | 'member_limit'
+  | 'invite_unavailable'
+  | 'wrong_passphrase'
+  | 'joining_paused'
+  | 'last_admin'
   | 'unavailable'
 
 export interface ApiErrorBody {
   error: ApiErrorCode
+  remaining?: number
+}
+
+export function normalizeMemberName(input: unknown): string | undefined {
+  if (typeof input !== 'string')
+    return undefined
+  const name = input.normalize('NFC').replace(/\s+/gu, ' ').trim()
+  const length = [...name].length
+  if (length === 0 || length > MEMBER_NAME_MAX_LENGTH)
+    return undefined
+  if (/[\p{Cc}\p{Co}\p{Cs}\p{Cn}\u202A-\u202E\u2066-\u2069]/u.test(name))
+    return undefined
+  return name
 }
 
 export function normalizeRoomName(input: unknown): string | undefined {
