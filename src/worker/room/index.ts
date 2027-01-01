@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
-import type { ClientFrame, CloseReason, ServerFrame } from '../../shared/chat.ts'
+import type { ChatMessage, ClientFrame, CloseReason, ServerFrame } from '../../shared/chat.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
@@ -11,7 +11,7 @@ import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
-import { changedSince, chatMembers, currentRev, findMessage, insertMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
+import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
 import { migrate } from './schema.ts'
 
 const MINUTE = 60 * 1000
@@ -770,6 +770,39 @@ export class Room extends DurableObject<Env> {
         ended: input.passId === pass.id,
       })
     }))
+  }
+
+  async deleteMessage(input: { passToken: string | undefined, id: string }): Promise<Result<null>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const result = this.ctx.storage.transactionSync((): Result<ChatMessage | null> => {
+      const now = Date.now()
+      const pass = hash
+        ? this.#pass(hash, now)
+        : undefined
+      if (!pass)
+        return fail('not_entered')
+      const message = findMessage(this.#sql, input.id)
+      if (!message)
+        return fail('bad_request')
+      if (message.deleted)
+        return ok(null)
+      const own = message.sender === pass.user_id
+      if (!own) {
+        const admin = this.#admin(hash, now)
+        if (!admin.ok)
+          return admin
+      }
+      return ok(deleteMessage(this.#sql, input.id, own
+        ? 'sender'
+        : 'admin', now))
+    })
+    if (!result.ok)
+      return result
+    if (result.value)
+      this.#broadcast({ t: 'message', message: result.value })
+    return ok(null)
   }
 
   async leave(passToken: string | undefined): Promise<Result<null>> {

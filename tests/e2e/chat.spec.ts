@@ -259,6 +259,83 @@ test.describe('talking', () => {
     expect(holds(Buffer.from('Hana'))).toEqual([])
   })
 
+  test('a member takes back a message, and an admin deletes what someone else wrote', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Second thoughts')
+    await sendMessage(member.page, 'keep this')
+    await sendMessage(member.page, 'oops, wrong room')
+    await sendMessage(admin.page, 'from the admin')
+    await expect(member.page.getByTestId('message-menu')).toHaveCount(2)
+    await expect(admin.page.getByTestId('message-menu')).toHaveCount(3)
+
+    const mistake = member.page.getByTestId('message').filter({ hasText: 'oops' })
+    await mistake.getByTestId('message-menu').click()
+    await expect(member.page.getByTestId('message-confirm')).toContainText('Unsend this message? It is removed for everyone.')
+    expect(await horizontalOverflow(member.page)).toBe(0)
+    await member.page.getByTestId('delete-no').click()
+    await expect(member.page.getByTestId('message-confirm')).toHaveCount(0)
+    await expect(texts(admin.page)).toHaveText(['keep this', 'oops, wrong room', 'from the admin'])
+
+    await mistake.getByTestId('message-menu').click()
+    await member.page.getByTestId('delete-yes').click()
+    const afterUnsend = ['keep this', 'This message was unsent.', 'from the admin']
+    await expect(texts(member.page)).toHaveText(afterUnsend)
+    await expect(texts(admin.page)).toHaveText(afterUnsend)
+    await expect(member.page.getByTestId('message-confirm')).toHaveCount(0)
+    await expect(member.page.getByTestId('message-menu')).toHaveCount(1)
+    await expect(admin.page.getByTestId('message-menu')).toHaveCount(2)
+
+    await admin.page.getByTestId('message').filter({ hasText: 'keep this' }).getByTestId('message-menu').click()
+    await expect(admin.page.getByTestId('message-confirm')).toContainText('Delete this message? It is removed for everyone and cannot be restored.')
+    await admin.page.getByTestId('delete-yes').click()
+    const afterDelete = ['An admin deleted this message.', 'This message was unsent.', 'from the admin']
+    await expect(texts(member.page)).toHaveText(afterDelete)
+    await expect(texts(admin.page)).toHaveText(afterDelete)
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Hana')
+
+    await member.page.reload()
+    await expect(texts(member.page)).toHaveText(afterDelete)
+    await expect(member.page.getByTestId('message-menu')).toHaveCount(0)
+    await expect(member.page.getByText('oops')).toHaveCount(0)
+    await expect(member.page.getByText('keep this')).toHaveCount(0)
+  })
+
+  test('an admin who has not confirmed a passkey lately does so before deleting', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Moderation')
+    await sendMessage(member.page, 'buy cheap watches')
+    await expect(texts(admin.page)).toHaveText(['buy cheap watches'])
+    let asked = false
+    await admin.page.route('**/api/room/messages/delete', async (route) => {
+      if (asked) {
+        await route.continue()
+        return
+      }
+      asked = true
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'auth_required' }),
+      })
+    })
+
+    await admin.page.getByTestId('message-menu').click()
+    await admin.page.getByTestId('delete-yes').click()
+    await expect(admin.page.getByTestId('message-confirm')).toContainText('Confirm with your passkey to delete a message that someone else wrote.')
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+    admin.authenticator.failNext('NotAllowedError', 'get')
+    await admin.page.getByTestId('delete-passkey').click()
+    await expect(admin.page.getByTestId('message-notice')).toHaveText('The passkey was not used. Try again.')
+    await expect(texts(member.page)).toHaveText(['buy cheap watches'])
+
+    const before = admin.authenticator.operations.length
+    await admin.page.getByTestId('delete-passkey').click()
+    await expect(texts(member.page)).toHaveText(['An admin deleted this message.'])
+    await expect(texts(admin.page)).toHaveText(['An admin deleted this message.'])
+    expect(admin.authenticator.operations.slice(before)).toEqual(['get'])
+    await expect(admin.page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await sendMessage(admin.page, 'removed, thanks')
+    await expect(texts(member.page)).toHaveText(['An admin deleted this message.', 'removed, thanks'])
+  })
+
   test('a suspended member is taken out at once, and what they wrote stays with a mark', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Goodbye')
     await sendMessage(member.page, 'I was here')
@@ -306,6 +383,12 @@ test.describe('Japanese', () => {
     await expect(page.getByTestId('send')).toHaveText('送信')
     await sendMessage(page, 'こんにちは')
     await expect(page.getByTestId('day')).toHaveText(/^\d{4}年\d{1,2}月\d{1,2}日\(.\)$/)
+    await page.getByTestId('message-menu').click()
+    await expect(page.getByTestId('message-confirm')).toContainText('このメッセージの送信を取り消しますか? 全員の画面から消えます。')
+    await expect(page.getByTestId('delete-yes')).toHaveText('送信を取り消す')
+    await expect(page.getByTestId('delete-no')).toHaveText('やめる')
+    await page.getByTestId('delete-yes').click()
+    await expect(page.getByTestId('message-text')).toHaveText('送信が取り消されました。')
     await page.getByTestId('message-input').fill('あ'.repeat(5001))
     await expect(page.getByTestId('counter')).toHaveText('5,001 / 5,000')
     expect(await horizontalOverflow(page)).toBe(0)

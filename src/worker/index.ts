@@ -22,6 +22,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { normalizeRoomName, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
+import { isMessageId } from '../shared/chat.ts'
 import { isUserId } from '../shared/handle.ts'
 import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
@@ -473,6 +474,22 @@ app.post('/api/room/passes/revoke', async (c) => {
   if (result.value.ended)
     clearPass(c)
   return c.json<PassesResponse>({ passes: result.value.passes })
+})
+
+app.post('/api/room/messages/delete', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const id = (await bodyOf(c))?.id
+  if (!isMessageId(id))
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.deleteMessage({
+    passToken: passOf(c),
+    id,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
 })
 
 app.post('/api/room/leave', async (c) => {

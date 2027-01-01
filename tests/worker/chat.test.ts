@@ -1,7 +1,7 @@
 import type { ApiErrorBody, AuthOptionsResponse } from '../../src/shared/api.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -384,6 +384,180 @@ describe('the read position', () => {
     expect(await own.expect('hello')).toMatchObject({ readSeq: 0, unread: 1 })
     for (const socket of [a, phone, laptop, again, own])
       socket.close()
+  })
+})
+
+describe('deleting', () => {
+  async function talk() {
+    const { owner, authenticator, roomId, ownerId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    await a.expect('hello')
+    await b.expect('hello')
+    const write = async (socket: typeof a, seed: string) => {
+      const id = messageId()
+      socket.send({
+        t: 'send',
+        id,
+        body: sealedBody(seed),
+      })
+      await a.expect('message')
+      await b.expect('message')
+      return id
+    }
+    const remove = (browser: Browser, id: unknown) =>
+      browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/messages/delete`, { id })
+    const stored = () => runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
+      state.storage.sql.exec('SELECT seq, body, rev, deleted_by FROM messages ORDER BY seq').toArray())
+    return {
+      owner,
+      authenticator,
+      roomId,
+      ownerId,
+      member,
+      a,
+      b,
+      write,
+      remove,
+      stored,
+    }
+  }
+
+  it('lets a member take back their own message, and erases it from the room', async () => {
+    const { member, a, b, write, remove, stored } = await talk()
+    await write(a, 'x')
+    const id = await write(b, 'y')
+
+    expect((await remove(member.browser, id)).status).toBe(200)
+    const frame = await a.expect('message')
+    expect(frame.message).toMatchObject({
+      seq: 2,
+      id,
+      sender: member.userId,
+      body: null,
+      rev: 3,
+      deleted: 'sender',
+    })
+    expect(await b.expect('message')).toEqual(frame)
+    expect(await stored()).toEqual([
+      {
+        seq: 1,
+        body: sealedBody('x'),
+        rev: 1,
+        deleted_by: null,
+      },
+      {
+        seq: 2,
+        body: '',
+        rev: 3,
+        deleted_by: 'sender',
+      },
+    ])
+
+    expect((await remove(member.browser, id)).status).toBe(200)
+    expect(a.pending()).toBe(0)
+    expect((await stored())[1]).toMatchObject({ rev: 3 })
+    a.close()
+    b.close()
+  })
+
+  it('lets an admin delete what someone else wrote, and no one else', async () => {
+    const { owner, member, roomId, a, b, write, remove, stored } = await talk()
+    const fromOwner = await write(a, 'x')
+    const fromMember = await write(b, 'y')
+
+    const refused = await remove(member.browser, fromOwner)
+    expect(refused.status).toBe(403)
+    expect(refused.body).toEqual({ error: 'forbidden' })
+    expect((await remove(new Browser(), fromMember)).status).toBe(401)
+    expect((await remove(owner, 'short')).status).toBe(400)
+    expect((await remove(owner, messageId())).status).toBe(400)
+    expect((await upgrade(owner, roomId)).status).toBe(101)
+    expect(a.pending()).toBe(0)
+
+    expect((await remove(owner, fromMember)).status).toBe(200)
+    expect((await b.expect('message')).message).toMatchObject({
+      id: fromMember,
+      sender: member.userId,
+      body: null,
+      deleted: 'admin',
+    })
+    expect(await stored()).toEqual([
+      {
+        seq: 1,
+        body: sealedBody('x'),
+        rev: 1,
+        deleted_by: null,
+      },
+      {
+        seq: 2,
+        body: '',
+        rev: 3,
+        deleted_by: 'admin',
+      },
+    ])
+    a.close()
+    b.close()
+  })
+
+  it('asks an admin for a recent passkey confirmation, but not a member taking back their own', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+    })
+    try {
+      const { owner, authenticator, member, roomId, a, b, write, remove } = await talk()
+      const fromOwner = await write(a, 'x')
+      const fromMember = await write(b, 'y')
+      const other = await write(b, 'z')
+      vi.setSystemTime(Date.now() + 11 * 60 * 1000)
+
+      const stale = await remove(owner, fromMember)
+      expect(stale.status).toBe(403)
+      expect(stale.body).toEqual({ error: 'auth_required' })
+      expect((await remove(owner, fromOwner)).status).toBe(200)
+      expect((await a.expect('message')).message).toMatchObject({ id: fromOwner, deleted: 'sender' })
+      expect((await remove(member.browser, other)).status).toBe(200)
+      expect((await a.expect('message')).message).toMatchObject({ id: other, deleted: 'sender' })
+
+      expect((await enter(owner, authenticator, roomId)).status).toBe(200)
+      await a.expect('members')
+      expect((await remove(owner, fromMember)).status).toBe(200)
+      expect((await a.expect('message')).message).toMatchObject({ id: fromMember, deleted: 'admin' })
+      a.close()
+      b.close()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows what was deleted to a returning browser, and does not count it as unread', async () => {
+    const { owner, member, roomId, a, b, write, remove } = await talk()
+    await write(a, 'x')
+    const second = await write(a, 'y')
+    await write(a, 'z')
+    b.close()
+    expect((await connect(member.browser, roomId).then(socket => socket.expect('hello'))).unread).toBe(3)
+
+    expect((await remove(owner, second)).status).toBe(200)
+    const back = await (await connect(member.browser, roomId, 3)).expect('hello')
+    expect(back).toMatchObject({ rev: 4, reset: false, unread: 2 })
+    expect(back.messages).toEqual([
+      {
+        seq: 2,
+        id: second,
+        sender: expect.any(String),
+        kind: 'text',
+        body: null,
+        sentAt: expect.any(Number),
+        rev: 4,
+        deleted: 'sender',
+      },
+    ])
+    const fresh = await (await connect(member.browser, roomId)).expect('hello')
+    expect(fresh.messages.map(message => message.deleted)).toEqual([null, 'sender', null])
+    a.close()
   })
 })
 

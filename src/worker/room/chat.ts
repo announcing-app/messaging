@@ -63,6 +63,17 @@ export function insertMessage(sql: SqlStorage, input: { id: string, sender: stri
   return toMessage(row)
 }
 
+export function deleteMessage(sql: SqlStorage, id: string, by: 'sender' | 'admin', now: number): ChatMessage {
+  const row = sql.exec<MessageRow>(
+    `UPDATE messages SET body = '', deleted_at = ?, deleted_by = ?, rev = ? WHERE id = ? RETURNING ${COLUMNS}`,
+    now,
+    by,
+    nextRev(sql),
+    id,
+  ).one()
+  return toMessage(row)
+}
+
 export function pageBefore(sql: SqlStorage, before: number | undefined): { messages: ChatMessage[], more: boolean } {
   const rows = sql.exec<MessageRow>(
     `SELECT ${COLUMNS} FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?`,

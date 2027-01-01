@@ -154,6 +154,10 @@ export interface RevokePassRequest {
   passId: number
 }
 
+export interface DeleteMessageRequest {
+  id: string
+}
+
 export interface AdminMember {
   userId: string
   name: string | null

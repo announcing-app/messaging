@@ -152,5 +152,13 @@
   "chat_jump": "Latest",
   "chat_reconnecting": "Reconnecting…",
   "chat_replaced": "This room is open in too many places, so this one was disconnected.",
-  "chat_reconnect": "Reconnect"
+  "chat_reconnect": "Reconnect",
+  "chat_actions": "Message actions",
+  "chat_unsend": "Unsend",
+  "chat_unsend_confirm": "Unsend this message? It is removed for everyone.",
+  "chat_delete": "Delete",
+  "chat_delete_confirm": "Delete this message? It is removed for everyone and cannot be restored.",
+  "chat_delete_passkey": "Confirm with your passkey to delete a message that someone else wrote.",
+  "chat_unsent": "This message was unsent.",
+  "chat_deleted_by_admin": "An admin deleted this message."
 }

@@ -152,5 +152,13 @@
   "chat_jump": "最新へ",
   "chat_reconnecting": "接続し直しています…",
   "chat_replaced": "開いている画面が多いため、この画面の接続を切りました。",
-  "chat_reconnect": "接続し直す"
+  "chat_reconnect": "接続し直す",
+  "chat_actions": "メッセージの操作",
+  "chat_unsend": "送信を取り消す",
+  "chat_unsend_confirm": "このメッセージの送信を取り消しますか? 全員の画面から消えます。",
+  "chat_delete": "削除する",
+  "chat_delete_confirm": "このメッセージを削除しますか? 全員の画面から消え、元に戻せません。",
+  "chat_delete_passkey": "ほかの人のメッセージを削除するには、パスキーで確認してください。",
+  "chat_unsent": "送信が取り消されました。",
+  "chat_deleted_by_admin": "管理者がこのメッセージを削除しました。"
 }

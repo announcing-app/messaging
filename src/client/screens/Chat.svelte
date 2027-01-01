@@ -1,6 +1,7 @@
 <script lang='ts'>
-  import type { RoomSession } from '../../shared/api.ts'
+  import type { AuthOptionsResponse, DeleteMessageRequest, RoomSession } from '../../shared/api.ts'
   import type { ChatMember, ChatMessage, ServerFrame } from '../../shared/chat.ts'
+  import type { Prepared } from '../lib/entry.ts'
   import type { ChatConnection, ConnectionState } from '../lib/socket.ts'
   import type { Timeline } from '../lib/timeline.ts'
   import { onMount, tick, untrack } from 'svelte'
@@ -9,7 +10,10 @@
   import { MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { unsealText } from '../crypto/sealed.ts'
+  import { errorCode, post as postJson } from '../lib/api.ts'
+  import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
+  import { passkeyNotice } from '../lib/notices.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
   import { m } from '../paraglide/messages.js'
@@ -45,7 +49,15 @@
       text: string | undefined
       time: string
       state: 'sent' | 'sending' | 'failed'
+      deleted: 'sender' | 'admin' | null
+      canDelete: boolean
     }
+
+  interface Menu {
+    id: string
+    phase: 'ask' | 'working' | 'passkey'
+    notice?: string
+  }
 
   const BOTTOM_SLACK = 40
   const OLDER_TRIGGER = 300
@@ -83,6 +95,8 @@
   let atBottom = $state(true)
   let loadingOlder = $state(false)
   let visible = $state(document.visibilityState === 'visible')
+  let menu = $state<Menu>()
+  let entry: Prepared<AuthOptionsResponse> | undefined
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
@@ -96,7 +110,7 @@
     let previous: string | null | undefined
     let marked = unreadFrom === undefined
 
-    function add(entry: { id: string, seq?: number, sender: string | null, at: number, text: string | undefined, state: 'sent' | 'sending' | 'failed' }) {
+    function add(entry: { id: string, seq?: number, sender: string | null, at: number, text: string | undefined, state: 'sent' | 'sending' | 'failed', deleted?: 'sender' | 'admin' | null }) {
       const mine = entry.sender === session.userId
       if (!marked && entry.seq !== undefined && entry.seq > unreadFrom! && !mine) {
         marked = true
@@ -128,6 +142,8 @@
         text: entry.text,
         time: timeFormat.format(date),
         state: entry.state,
+        deleted: entry.deleted ?? null,
+        canDelete: entry.state === 'sent' && !entry.deleted && (mine || session.admin),
       })
       previous = entry.sender
     }
@@ -140,6 +156,7 @@
         at: message.sentAt,
         text: texts.get(message.id)?.text,
         state: 'sent',
+        deleted: message.deleted,
       })
     }
     const stored = timeline.messages
@@ -263,6 +280,8 @@
       outgoing = outgoing.filter(item => item.id !== message.id)
       if (isNew && !mine)
         unread++
+      else if (!isNew && !mine && message.deleted && message.seq > readSeq && unread > 0)
+        unread--
       await tick()
       if (stick)
         toBottom()
@@ -338,6 +357,63 @@
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing)
       submit()
+  }
+
+  async function remove(id: string) {
+    menu = { id, phase: 'working' }
+    try {
+      const body: DeleteMessageRequest = { id }
+      await postJson('/api/room/messages/delete', body)
+      menu = undefined
+    }
+    catch (error) {
+      if (errorCode(error) !== 'auth_required') {
+        menu = {
+          id,
+          phase: 'ask',
+          notice: m.error_generic(),
+        }
+        return
+      }
+      try {
+        entry = await prepareEntry()
+        menu = { id, phase: 'passkey' }
+      }
+      catch {
+        menu = {
+          id,
+          phase: 'ask',
+          notice: m.error_generic(),
+        }
+      }
+    }
+  }
+
+  async function confirmAndRemove(id: string) {
+    menu = { id, phase: 'working' }
+    try {
+      const current = isFresh(entry)
+        ? entry
+        : await prepareEntry()
+      entry = undefined
+      if (await confirmPasskey(roomId, current.value)) {
+        await remove(id)
+      }
+      else {
+        menu = {
+          id,
+          phase: 'passkey',
+          notice: m.error_generic(),
+        }
+      }
+    }
+    catch (error) {
+      menu = {
+        id,
+        phase: 'passkey',
+        notice: passkeyNotice(error, m.error_passkey_cancelled()),
+      }
+    }
   }
 
   function discard(id: string) {
@@ -457,7 +533,13 @@
                   </p>
                 {/if}
                 <div class='line'>
-                  {#if row.text === undefined}
+                  {#if row.deleted}
+                    <p class='bubble unreadable' data-testid='message-text' data-deleted={row.deleted}>
+                      {row.deleted === 'admin'
+                        ? m.chat_deleted_by_admin()
+                        : m.chat_unsent()}
+                    </p>
+                  {:else if row.text === undefined}
                     <p class='bubble unreadable' data-testid='message-text'>{m.chat_unreadable()}</p>
                   {:else}
                     <p class='bubble' data-testid='message-text'>{row.text}</p>
@@ -469,7 +551,45 @@
                       <time>{row.time}</time>
                     {/if}
                   </p>
+                  {#if row.canDelete}
+                    <button
+                      type='button'
+                      class='more'
+                      aria-label={m.chat_actions()}
+                      aria-expanded={menu?.id === row.key}
+                      data-testid='message-menu'
+                      onclick={() => menu = menu?.id === row.key
+                        ? undefined
+                        : { id: row.key, phase: 'ask' }}
+                    >⋯</button>
+                  {/if}
                 </div>
+                {#if row.canDelete && menu?.id === row.key}
+                  <div class='confirm' data-testid='message-confirm'>
+                    {#if menu.phase === 'passkey'}
+                      <p>{m.chat_delete_passkey()}</p>
+                    {:else}
+                      <p>{row.mine
+                        ? m.chat_unsend_confirm()
+                        : m.chat_delete_confirm()}</p>
+                    {/if}
+                    {#if menu.notice}
+                      <p class='problem' role='alert' data-testid='message-notice'>{menu.notice}</p>
+                    {/if}
+                    <div class='choices'>
+                      {#if menu.phase === 'passkey'}
+                        <button type='button' class='secondary' data-testid='delete-passkey' onclick={() => confirmAndRemove(row.key)}>{m.enter_button()}</button>
+                      {:else}
+                        <button type='button' class='secondary danger' data-testid='delete-yes' disabled={menu.phase === 'working'} onclick={() => remove(row.key)}>
+                          {row.mine
+                            ? m.chat_unsend()
+                            : m.chat_delete()}
+                        </button>
+                      {/if}
+                      <button type='button' class='secondary' data-testid='delete-no' disabled={menu.phase === 'working'} onclick={() => menu = undefined}>{m.cancel()}</button>
+                    </div>
+                  </div>
+                {/if}
                 {#if row.state === 'failed'}
                   <p class='failed' role='alert'>
                     {m.chat_failed()}
@@ -697,6 +817,44 @@
     flex: none;
     color: var(--color-text-muted);
     font-size: 0.6875rem;
+  }
+
+  .more {
+    flex: none;
+    width: 2.25rem;
+    min-height: 2.25rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 1.125rem;
+    line-height: 1;
+  }
+
+  .confirm {
+    display: grid;
+    gap: 0.5rem;
+    max-width: min(80vw, 30rem);
+    margin: 0.375rem 0 0.5rem;
+    padding: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    font-size: 0.875rem;
+  }
+
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .choices button {
+    min-height: 2.5rem;
+  }
+
+  .danger,
+  .problem {
+    color: var(--color-danger);
   }
 
   .failed {
