@@ -1,6 +1,6 @@
 import type { MemberStatus } from '../../shared/api.ts'
-import type { ChatMember, ChatMessage, MessageKind, Reaction, SystemKind } from '../../shared/chat.ts'
-import { HISTORY_PAGE_SIZE, SYNC_LIMIT } from '../../shared/chat.ts'
+import type { ChatMember, ChatMessage, ContentKind, MessageKind, Reaction, SystemKind } from '../../shared/chat.ts'
+import { HISTORY_PAGE_SIZE, isContent, SYNC_LIMIT } from '../../shared/chat.ts'
 
 interface MessageRow extends Record<string, SqlStorageValue> {
   seq: number
@@ -26,7 +26,7 @@ function toMessage(row: MessageRow): ChatMessage {
     id: row.id,
     sender: row.sender,
     kind: row.kind as MessageKind,
-    body: deleted || row.kind !== 'text'
+    body: deleted || !isContent(row.kind)
       ? null
       : row.body,
     target: row.target,
@@ -56,7 +56,7 @@ export function storedBody(sql: SqlStorage, id: string): string | undefined {
   return sql.exec<{ body: string }>('SELECT body FROM messages WHERE id = ?', id).toArray()[0]?.body
 }
 
-export function insertMessage(sql: SqlStorage, input: { id: string, sender: string, kind: MessageKind, body: string, now: number }): ChatMessage {
+export function insertMessage(sql: SqlStorage, input: { id: string, sender: string, kind: ContentKind, body: string, now: number }): ChatMessage {
   const row = sql.exec<MessageRow>(
     `INSERT INTO messages (id, sender, kind, body, sent_at, rev) VALUES (?, ?, ?, ?, ?, ?) RETURNING ${COLUMNS}`,
     input.id,
@@ -91,12 +91,13 @@ export function deleteMessage(sql: SqlStorage, id: string, by: 'sender' | 'admin
     nextRev(sql),
     id,
   ).one()
+  sql.exec('DELETE FROM images WHERE seq = ?', row.seq)
   return toMessage(row)
 }
 
 export function setReaction(sql: SqlStorage, id: string, userId: string, body: string | null): ChatMessage | undefined {
   const message = findMessage(sql, id)
-  if (!message || message.kind !== 'text' || message.deleted)
+  if (!message || !isContent(message.kind) || message.deleted)
     return undefined
   const others = message.reactions.filter(reaction => reaction.userId !== userId)
   if (body === null && others.length === message.reactions.length)

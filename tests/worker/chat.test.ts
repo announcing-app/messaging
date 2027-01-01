@@ -442,7 +442,9 @@ describe('deleting', () => {
       return id
     }
     const remove = (browser: Browser, id: unknown) =>
-      browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/messages/delete`, { id })
+      browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/messages/delete`, {
+        ids: [id],
+      })
     const stored = () => runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
       state.storage.sql.exec(`SELECT seq, body, rev, deleted_by FROM messages WHERE kind = 'text' ORDER BY seq`).toArray())
     return {
@@ -745,7 +747,9 @@ describe('reacting', () => {
       body: reaction('x'),
     })
     expect((await a.expect('message')).message.reactions).toHaveLength(1)
-    expect((await owner.post(`${roomOrigin(roomId)}/api/room/messages/delete`, { id })).status).toBe(200)
+    expect((await owner.post(`${roomOrigin(roomId)}/api/room/messages/delete`, {
+      ids: [id],
+    })).status).toBe(200)
     expect((await a.expect('message')).message).toMatchObject({ deleted: 'sender', reactions: [] })
     a.send({
       t: 'react',

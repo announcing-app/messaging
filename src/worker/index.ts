@@ -19,20 +19,23 @@ import type {
   SetupOptionsResponse,
   SiteResponse,
 } from '../shared/api.ts'
+import type { ImagesResponse } from '../shared/images.ts'
+import type { ImagePart, SealedImage } from './room/images.ts'
 import type { Result, Room } from './room/index.ts'
 import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
-import { normalizeRoomName, SEALED_ICON_PATTERN, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
-import { isMessageId } from '../shared/chat.ts'
+import { DELETE_LIMIT, normalizeRoomName, SEALED_ICON_PATTERN, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
+import { isMessageId, SEALED_MESSAGE_MAX_LENGTH, SEALED_MESSAGE_PATTERN } from '../shared/chat.ts'
 import { isUserId } from '../shared/handle.ts'
+import { SEALED_IMAGE_MAX_SIZE, SEALED_THUMBNAIL_MAX_SIZE } from '../shared/images.ts'
 import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
 import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
 import { describeDevice } from './device.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
-import { isObject, parseAuthentication, parseRegistration, parseSealed, parseToken, parseWrappedKey } from './validate.ts'
+import { isObject, parseAuthentication, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
 
@@ -42,6 +45,9 @@ type Ctx = Context<App>
 const PASS_COOKIE = 'pass'
 const PASS_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 const MAX_BODY_SIZE = 32 * 1024
+const FORM_OVERHEAD = 4 * 1024
+const MAX_IMAGE_BODY_SIZE = SEALED_IMAGE_MAX_SIZE + SEALED_THUMBNAIL_MAX_SIZE + SEALED_MESSAGE_MAX_LENGTH + FORM_OVERHEAD
+const IMAGES_PATH = '/api/room/images'
 const ROOM_ID_ATTEMPTS = 5
 
 const app = new Hono<App>()
@@ -118,10 +124,19 @@ app.use('/api/*', async (c, next) => {
   await next()
 })
 
-app.use('/api/*', bodyLimit({
-  maxSize: MAX_BODY_SIZE,
-  onError: c => c.json({ error: 'too_large' satisfies ApiErrorCode }, 413),
-}))
+function limitBody(maxSize: number) {
+  return bodyLimit({
+    maxSize,
+    onError: c => c.json({ error: 'too_large' satisfies ApiErrorCode }, 413),
+  })
+}
+
+const limitSmallBody = limitBody(MAX_BODY_SIZE)
+const limitImageBody = limitBody(MAX_IMAGE_BODY_SIZE)
+
+app.use('/api/*', (c, next) => c.req.path === IMAGES_PATH
+  ? limitImageBody(c, next)
+  : limitSmallBody(c, next))
 
 app.get('/api/site', async (c) => {
   const site = siteOf(c)
@@ -253,6 +268,8 @@ const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = 
   passphrase_required: 409,
   member_limit: 409,
   last_admin: 409,
+  duplicate: 409,
+  storage_full: 409,
 }
 
 function roomFailure(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
@@ -484,17 +501,96 @@ app.post('/api/room/messages/delete', async (c) => {
   const room = await roomOf(c)
   if (!room)
     return failure(c, 'room_not_found', 404)
-  const id = (await bodyOf(c))?.id
-  if (!isMessageId(id))
+  const ids = (await bodyOf(c))?.ids
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > DELETE_LIMIT || !ids.every(isMessageId) || new Set(ids).size !== ids.length)
     return failure(c, 'bad_request', 400)
-  const result = await room.stub.deleteMessage({
+  const result = await room.stub.deleteMessages({
     passToken: passOf(c),
-    id,
+    ids,
   })
   if (!result.ok)
     return roomFailure(c, result)
   return c.json({})
 })
+
+async function imageOf(c: Ctx): Promise<SealedImage | undefined> {
+  let form: FormData
+  try {
+    form = await c.req.formData()
+  }
+  catch {
+    return undefined
+  }
+  const id = form.get('id')
+  const body = parseSealed(form.get('body'), SEALED_MESSAGE_PATTERN)
+  const thumbnail = await parseSealedBytes(form.get('thumbnail'), SEALED_THUMBNAIL_MAX_SIZE)
+  const image = await parseSealedBytes(form.get('image'), SEALED_IMAGE_MAX_SIZE)
+  return isMessageId(id) && body && thumbnail && image
+    ? {
+        id,
+        body,
+        thumbnail,
+        image,
+      }
+    : undefined
+}
+
+app.post(IMAGES_PATH, async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const image = await imageOf(c)
+  if (!image)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.addImage({
+    passToken: passOf(c),
+    ...image,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
+})
+
+app.get(IMAGES_PATH, async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const query = c.req.query('before')
+  const before = query === undefined
+    ? undefined
+    : Number(query)
+  if (before !== undefined && !(Number.isSafeInteger(before) && before > 0))
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.images({
+    passToken: passOf(c),
+    before,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<ImagesResponse>(result.value)
+})
+
+function imageRoute(path: string, part: ImagePart): void {
+  app.get(path, async (c) => {
+    const room = await roomOf(c)
+    if (!room)
+      return failure(c, 'room_not_found', 404)
+    const id = c.req.param('id')
+    if (!isMessageId(id))
+      return failure(c, 'bad_request', 400)
+    const result = await room.stub.image({
+      passToken: passOf(c),
+      id,
+      part,
+    })
+    if (!result.ok)
+      return roomFailure(c, result)
+    return c.body(result.value, 200, { 'Content-Type': 'application/octet-stream' })
+  })
+}
+
+imageRoute(`${IMAGES_PATH}/:id`, 'image')
+imageRoute(`${IMAGES_PATH}/:id/thumbnail`, 'thumbnail')
 
 app.get('/api/room/profile', async (c) => {
   const room = await roomOf(c)

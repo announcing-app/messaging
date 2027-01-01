@@ -23,7 +23,8 @@ export const SYSTEM_KINDS = [
   'admin_removed',
 ] as const
 export type SystemKind = typeof SYSTEM_KINDS[number]
-export type MessageKind = 'text' | SystemKind
+export type ContentKind = 'text' | 'image'
+export type MessageKind = ContentKind | SystemKind
 
 export interface ChatMessage {
   seq: number
@@ -52,7 +53,7 @@ export interface ChatMember {
   status: MemberStatus
 }
 
-export type RejectReason = 'invalid' | 'duplicate'
+export type RejectReason = 'invalid' | 'duplicate' | 'storage_full'
 export type CloseReason = 'not_entered' | 'replaced'
 
 export type ClientFrame =
@@ -79,6 +80,10 @@ export type ServerFrame =
   | { t: 'members', members: ChatMember[] }
   | { t: 'rejected', id: string, reason: RejectReason }
   | { t: 'closed', reason: CloseReason }
+
+export function isContent(kind: string): kind is ContentKind {
+  return kind === 'text' || kind === 'image'
+}
 
 export function isMessageId(value: unknown): value is string {
   return typeof value === 'string' && MESSAGE_ID_PATTERN.test(value)

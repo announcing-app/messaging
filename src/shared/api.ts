@@ -1,3 +1,4 @@
+import type { StorageUse } from './images.ts'
 import type { RoomLocation } from './location.ts'
 
 export const ROOM_NAME_MAX_LENGTH = 40
@@ -156,8 +157,10 @@ export interface RevokePassRequest {
   passId: number
 }
 
-export interface DeleteMessageRequest {
-  id: string
+export const DELETE_LIMIT = 100
+
+export interface DeleteMessagesRequest {
+  ids: string[]
 }
 
 export interface AdminMember {
@@ -175,6 +178,7 @@ export interface AdminState {
   joiningPaused: boolean
   members: AdminMember[]
   memberLimit: number
+  storage: StorageUse
 }
 
 export interface RenameMemberRequest {
@@ -279,6 +283,8 @@ export type ApiErrorCode =
   | 'wrong_passphrase'
   | 'joining_paused'
   | 'last_admin'
+  | 'duplicate'
+  | 'storage_full'
   | 'unavailable'
 
 export interface ApiErrorBody {
