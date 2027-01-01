@@ -24,6 +24,8 @@
 - PR のマージはユーザーが行うか、その都度ユーザーが指示する。マージ後は main を `dev` に取り込む。
 - `dev` の履歴は書き換えない(強制 push をしない)。整理は PR 用のブランチの側で行う。
 - planning/ と prf-test/ は main に入れない。
+- GitHub への書き込みは `suzulabo` で行う。push はこのリポジトリの `.git/config` に設定済み(clone し直したら再設定が要る)。
+- `gh` コマンドは有効なアカウント(`suzulabo-pro`、読み取りのみ)で動くので、書き込む操作では `GH_TOKEN="$(gh auth token --user suzulabo)"` を前に付ける。`gh auth switch` は全体設定を変えるので使わない。
 
 ## 環境
 
