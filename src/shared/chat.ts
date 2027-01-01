@@ -35,6 +35,7 @@ export interface ChatMember {
 }
 
 export type RejectReason = 'invalid' | 'duplicate'
+export type CloseReason = 'not_entered' | 'replaced'
 
 export type ClientFrame =
   | { t: 'send', id: string, body: string }
@@ -58,6 +59,7 @@ export type ServerFrame =
   | { t: 'read', seq: number }
   | { t: 'members', members: ChatMember[] }
   | { t: 'rejected', id: string, reason: RejectReason }
+  | { t: 'closed', reason: CloseReason }
 
 export function isMessageId(value: unknown): value is string {
   return typeof value === 'string' && MESSAGE_ID_PATTERN.test(value)

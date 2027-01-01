@@ -27,7 +27,7 @@ test.describe('creating a room', () => {
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('home')).toBeVisible()
     await expect(page.getByTestId('room-name')).toHaveText('Climbing club')
-    await expect(page.getByTestId('admin')).toBeVisible()
+    await expect(page.getByTestId('open-admin')).toBeVisible()
     expect(page.url()).toBe(`${room.url}/`)
     expect(await horizontalOverflow(page)).toBe(0)
 
@@ -552,7 +552,7 @@ test.describe('Japanese', () => {
     await expect(page.getByTestId('setup')).toContainText('パスキーを作る')
     await expect(page.getByTestId('room-name')).toHaveText('山の会')
     await page.getByTestId('create-passkey').click()
-    await expect(page.getByTestId('home')).toContainText('あなたはこの Room の管理者です')
+    await expect(page.getByTestId('home')).toContainText('まだメッセージはありません')
 
     await forgetKey(page)
     await page.reload()

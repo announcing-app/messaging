@@ -115,3 +115,25 @@ export async function join(device: Device, link: string, passphrase: string): Pr
   await device.page.getByTestId('create-passkey').click()
   await expect(device.page.getByTestId('home')).toBeVisible()
 }
+
+export async function backToChat(page: Page): Promise<void> {
+  await page.getByTestId('admin-back').click()
+  await expect(page.getByTestId('home')).toBeVisible()
+}
+
+export async function sendMessage(page: Page, text: string): Promise<void> {
+  await page.getByTestId('message-input').fill(text)
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('message').filter({
+    has: page.getByText(text, { exact: true }),
+  }).last()).toHaveAttribute('data-state', 'sent')
+}
+
+export async function sendMessages(page: Page, texts: string[]): Promise<void> {
+  for (const text of texts) {
+    await page.getByTestId('message-input').fill(text)
+    await page.getByTestId('send').click()
+  }
+  await expect(page.getByTestId('message').last()).toContainText(texts.at(-1)!)
+  await expect(page.locator('[data-testid="message"][data-state="sending"]')).toHaveCount(0)
+}

@@ -53,10 +53,10 @@ test.describe('managing members', () => {
     await expect(row).toHaveAttribute('data-status', 'suspended')
     await expect(row).toContainText('Suspended')
 
-    expect(await hasRoomKey(guest.page)).toBe(true)
-    await guest.page.reload()
     await expect(guest.page.getByTestId('enter')).toBeVisible()
     expect(await hasRoomKey(guest.page)).toBe(false)
+    await guest.page.reload()
+    await expect(guest.page.getByTestId('enter')).toBeVisible()
     await guest.page.getByTestId('enter-room').click()
     await expect(guest.page.getByTestId('notice')).toContainText('not valid for this room')
     expect(guest.authenticator.credentials()).toEqual([])

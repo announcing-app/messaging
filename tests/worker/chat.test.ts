@@ -1,4 +1,4 @@
-import type { ApiErrorBody } from '../../src/shared/api.ts'
+import type { ApiErrorBody, AuthOptionsResponse } from '../../src/shared/api.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
@@ -60,6 +60,7 @@ describe('connecting', () => {
   it('turns away a visitor, another site, and a plain request', async () => {
     const { owner, roomId } = await room()
     const visitor = await connect(new Browser(), roomId)
+    expect(await visitor.expect('closed')).toEqual({ t: 'closed', reason: 'not_entered' })
     expect(await visitor.closed).toBe(4401)
 
     const crossSite = await upgrade(owner, roomId, { origin: 'http://w3e5r7t9.app.localhost' })
@@ -81,6 +82,8 @@ describe('connecting', () => {
     const rest = []
     for (let i = 0; i < 10; i++)
       rest.push(await connect(owner, roomId))
+    await first.expect('hello')
+    expect(await first.expect('closed')).toEqual({ t: 'closed', reason: 'replaced' })
     expect(await first.closed).toBe(4409)
     await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
       expect(state.getWebSockets()).toHaveLength(10)
@@ -394,6 +397,7 @@ describe('when access ends', () => {
     expect((await b.expect('hello')).members).toHaveLength(2)
 
     expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(200)
+    expect(await b.expect('closed')).toEqual({ t: 'closed', reason: 'not_entered' })
     expect(await b.closed).toBe(4401)
     expect(await a.expect('members')).toEqual({
       t: 'members',
@@ -436,6 +440,7 @@ describe('when access ends', () => {
 
     const passes = (await adminState(owner, roomId)).body.members[1]!.passes
     await admin(owner, roomId, 'passes/revoke', { userId: member.userId, passId: passes[0]!.id })
+    expect(await onLaptop.expect('closed')).toEqual({ t: 'closed', reason: 'not_entered' })
     expect(await onLaptop.closed).toBe(4401)
     expect(await onPhone.expect('members')).toMatchObject({ t: 'members' })
     onPhone.send({
@@ -445,6 +450,65 @@ describe('when access ends', () => {
     })
     expect((await onPhone.expect('message')).message.sender).toBe(member.userId)
     onPhone.close()
+  })
+
+  it('keeps the socket of a browser that confirms its passkey again', async () => {
+    const { owner, authenticator, roomId, ownerId } = await room()
+    await addMember(owner, roomId)
+    const socket = await connect(owner, roomId)
+    await socket.expect('hello')
+    const ids = () => runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
+      state.storage.sql.exec<{ id: number }>('SELECT id FROM passes ORDER BY id').toArray().map(row => row.id))
+    const before = await ids()
+
+    const cookie = owner.cookies.get(roomOrigin(roomId))!.get('__Host-pass')
+    expect((await enter(owner, authenticator, roomId)).status).toBe(200)
+    expect(owner.cookies.get(roomOrigin(roomId))!.get('__Host-pass')).not.toBe(cookie)
+    expect(await ids()).toEqual(before)
+    await socket.expect('members')
+    const id = messageId()
+    socket.send({
+      t: 'send',
+      id,
+      body: sealedBody(),
+    })
+    expect((await socket.expect('message')).message).toMatchObject({ id, sender: ownerId })
+    socket.close()
+  })
+
+  it('closes the socket when another member enters from the same browser', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const socket = await connect(member.browser, roomId)
+    await socket.expect('hello')
+    const other = await addMember(owner, roomId)
+    await socket.expect('members')
+    await socket.expect('members')
+
+    const origin = roomOrigin(roomId)
+    const options = await new Browser().post<AuthOptionsResponse>(`${origin}/api/room/auth/options`)
+    const credential = await other.authenticator.get(origin, options.body.options)
+    expect((await member.browser.post(`${origin}/api/room/auth/finish`, { credential })).status).toBe(200)
+    expect(await socket.expect('closed')).toEqual({ t: 'closed', reason: 'not_entered' })
+    expect((await (await connect(member.browser, roomId)).expect('hello')).userId).toBe(other.userId)
+  })
+
+  it('never gives a new entry pass the number of one that was removed', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const laptop = new Browser()
+    await enter(laptop, member.authenticator, roomId)
+    const ids = () => runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
+      state.storage.sql.exec<{ id: number }>('SELECT id FROM passes ORDER BY id').toArray().map(row => row.id))
+    const before = await ids()
+    const last = before.at(-1)!
+    await admin(owner, roomId, 'passes/revoke', { userId: member.userId, passId: last })
+    expect(await ids()).toEqual(before.slice(0, -1))
+    await enter(new Browser(), member.authenticator, roomId)
+    expect(await ids()).toEqual([
+      ...before.slice(0, -1),
+      last + 1,
+    ])
   })
 
   it('tells everyone when a member joins or becomes an admin', async () => {

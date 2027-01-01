@@ -97,7 +97,30 @@ const messages: Migration = (sql) => {
   sql.exec('CREATE INDEX messages_rev ON messages (rev)')
 }
 
-export const ROOM_MIGRATIONS: readonly Migration[] = [initial, members, joining, messages]
+const passIds: Migration = (sql) => {
+  sql.exec(`
+    CREATE TABLE passes_next (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL REFERENCES users (id),
+      device TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    ) STRICT
+  `)
+  sql.exec('INSERT INTO passes_next SELECT id, token_hash, user_id, device, created_at, last_used_at FROM passes')
+  sql.exec('DROP TABLE passes')
+  sql.exec('ALTER TABLE passes_next RENAME TO passes')
+  sql.exec('CREATE INDEX passes_user ON passes (user_id, last_used_at)')
+}
+
+export const ROOM_MIGRATIONS: readonly Migration[] = [
+  initial,
+  members,
+  joining,
+  messages,
+  passIds,
+]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
   const current = storage.kv.get<number>('schema_version') ?? 0

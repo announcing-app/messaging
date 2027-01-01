@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
-import type { ClientFrame, ServerFrame } from '../../shared/chat.ts'
+import type { ClientFrame, CloseReason, ServerFrame } from '../../shared/chat.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
@@ -161,13 +161,13 @@ export class Room extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]]
     if (!pass) {
       server.accept()
-      server.close(CLOSE_NOT_ENTERED, 'not_entered')
+      this.#end(server, 'not_entered')
       return new Response(null, { status: 101, webSocket: client })
     }
 
-    const open = this.ctx.getWebSockets(pass.user_id)
+    const open = this.ctx.getWebSockets(pass.user_id).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN)
     for (const socket of open.slice(0, Math.max(0, open.length - SOCKETS_PER_MEMBER + 1)))
-      socket.close(CLOSE_REPLACED, 'replaced')
+      this.#end(socket, 'replaced')
     this.ctx.acceptWebSocket(server, [pass.user_id])
     const state: SocketState = { userId: pass.user_id, passId: pass.id }
     server.serializeAttachment(state)
@@ -178,7 +178,7 @@ export class Room extends DurableObject<Env> {
   override webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): void {
     const state = socket.deserializeAttachment() as SocketState | null
     if (!state || !this.#passIsValid(state.passId)) {
-      socket.close(CLOSE_NOT_ENTERED, 'not_entered')
+      this.#end(socket, 'not_entered')
       return
     }
     if (typeof data !== 'string' || data.length > SOCKET_FRAME_MAX_LENGTH) {
@@ -280,6 +280,16 @@ export class Room extends DurableObject<Env> {
     catch {}
   }
 
+  #end(socket: WebSocket, reason: CloseReason): void {
+    this.#send(socket, { t: 'closed', reason })
+    try {
+      socket.close(reason === 'replaced'
+        ? CLOSE_REPLACED
+        : CLOSE_NOT_ENTERED, reason)
+    }
+    catch {}
+  }
+
   #broadcast(frame: ServerFrame): void {
     const text = JSON.stringify(frame)
     for (const socket of this.ctx.getWebSockets()) {
@@ -304,7 +314,7 @@ export class Room extends DurableObject<Env> {
     for (const socket of this.ctx.getWebSockets()) {
       const state = socket.deserializeAttachment() as SocketState | null
       if (!state || !valid.has(state.passId))
-        socket.close(CLOSE_NOT_ENTERED, 'not_entered')
+        this.#end(socket, 'not_entered')
     }
     this.#broadcast({
       t: 'members',
@@ -498,9 +508,20 @@ export class Room extends DurableObject<Env> {
         now,
         passkey.id,
       )
-      if (replacedHash)
-        this.#sql.exec('DELETE FROM passes WHERE token_hash = ?', replacedHash)
-      this.#issuePass(passHash, passkey.user_id, input.device, now)
+      const renewed = replacedHash !== undefined && this.#sql.exec(
+        'UPDATE passes SET token_hash = ?, device = ?, created_at = ?, last_used_at = ? WHERE token_hash = ? AND user_id = ? RETURNING id',
+        passHash,
+        input.device,
+        now,
+        now,
+        replacedHash,
+        passkey.user_id,
+      ).toArray().length > 0
+      if (!renewed) {
+        if (replacedHash)
+          this.#sql.exec('DELETE FROM passes WHERE token_hash = ?', replacedHash)
+        this.#issuePass(passHash, passkey.user_id, input.device, now)
+      }
       return ok({
         session: this.#sessionOf(room, passkey.user_id, user.admin === 1),
         passToken,
