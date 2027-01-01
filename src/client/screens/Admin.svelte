@@ -2,7 +2,7 @@
   import type { AuthOptionsResponse } from '../../shared/api.ts'
   import type { AdminView, Member } from '../lib/admin.ts'
   import type { Prepared } from '../lib/entry.ts'
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
   import { createInvite, fetchAdmin, renameMember, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
@@ -14,8 +14,9 @@
   import AdminMember from './AdminMember.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, onBack, onRoleLost }: {
+  const { roomId, changes, onBack, onRoleLost }: {
     roomId: string
+    changes: number
     onBack: () => void
     onRoleLost: () => void
   } = $props()
@@ -34,6 +35,7 @@
   let copied = $state(false)
   let masterKey: Uint8Array<ArrayBuffer> | undefined
   let entry: Prepared<AuthOptionsResponse> | undefined
+  let actions = 0
 
   const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
   const selected = $derived(view?.members.find(member => member.userId === selectedId))
@@ -123,6 +125,7 @@
     message = undefined
     saved = false
     phase = 'working'
+    actions++
     try {
       await action(masterKey)
       phase = 'ready'
@@ -138,6 +141,21 @@
       return false
     }
   }
+
+  async function follow() {
+    const started = actions
+    try {
+      const latest = await fetchAdmin(roomId)
+      if (phase === 'ready' && actions === started)
+        view = latest
+    }
+    catch {}
+  }
+
+  $effect(() => {
+    if (changes > 0 && untrack(() => phase) === 'ready')
+      void follow()
+  })
 
   async function update(change: () => Promise<AdminView>): Promise<boolean> {
     return await run(async () => {

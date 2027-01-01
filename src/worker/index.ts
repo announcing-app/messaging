@@ -7,11 +7,14 @@ import type {
   AuthFinishResponse,
   AuthOptionsResponse,
   CreateRoomResponse,
+  IconResponse,
   InviteFinishResponse,
   InviteOpenResponse,
   InvitePeekResponse,
   PassesResponse,
   PasskeysResponse,
+  ProfileRequest,
+  ProfileResponse,
   SetupFinishResponse,
   SetupOptionsResponse,
   SiteResponse,
@@ -21,7 +24,8 @@ import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
-import { normalizeRoomName, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
+import { normalizeRoomName, SEALED_ICON_PATTERN, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
+import { isMessageId } from '../shared/chat.ts'
 import { isUserId } from '../shared/handle.ts'
 import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
@@ -238,6 +242,7 @@ app.post('/api/room/auth/finish', async (c) => {
 })
 
 const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = {
+  not_found: 404,
   not_entered: 401,
   auth_required: 403,
   forbidden: 403,
@@ -431,6 +436,22 @@ adminAction(
   (stub, passToken, paused) => stub.setJoining({ passToken, paused }),
 )
 
+app.get('/api/room/socket', async (c) => {
+  const url = new URL(c.req.url)
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket')
+    return failure(c, 'bad_request', 400)
+  if (c.req.header('Origin') !== url.origin)
+    return failure(c, 'bad_origin', 403)
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const headers = new Headers({ Upgrade: 'websocket' })
+  const passToken = passOf(c)
+  if (passToken)
+    headers.set('X-Pass', passToken)
+  return await room.stub.fetch(new Request(url, { headers }))
+})
+
 app.get('/api/room/passes', async (c) => {
   const room = await roomOf(c)
   if (!room)
@@ -457,6 +478,81 @@ app.post('/api/room/passes/revoke', async (c) => {
   if (result.value.ended)
     clearPass(c)
   return c.json<PassesResponse>({ passes: result.value.passes })
+})
+
+app.post('/api/room/messages/delete', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const id = (await bodyOf(c))?.id
+  if (!isMessageId(id))
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.deleteMessage({
+    passToken: passOf(c),
+    id,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
+})
+
+app.get('/api/room/profile', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.profile(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<ProfileResponse>(result.value)
+})
+
+app.post('/api/room/profile', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const body = await bodyOf(c)
+  if (!body)
+    return failure(c, 'bad_request', 400)
+  const profile: ProfileRequest = {}
+  for (const [field, pattern] of [
+    ['displayName', SEALED_NAME_PATTERN],
+    ['icon', SEALED_ICON_PATTERN],
+  ] as const) {
+    const value = body[field]
+    if (value === undefined)
+      continue
+    const sealed = value === null
+      ? null
+      : parseSealed(value, pattern)
+    if (sealed === undefined)
+      return failure(c, 'bad_request', 400)
+    profile[field] = sealed
+  }
+  if (profile.displayName === undefined && profile.icon === undefined)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.setProfile({
+    passToken: passOf(c),
+    profile,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
+})
+
+app.get('/api/room/icons/:userId', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const userId = c.req.param('userId')
+  if (!isUserId(userId))
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.icon({
+    passToken: passOf(c),
+    userId,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<IconResponse>(result.value)
 })
 
 app.post('/api/room/leave', async (c) => {

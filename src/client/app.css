@@ -6,6 +6,7 @@
   --color-text-muted: #6b7280;
   --color-accent: #2563eb;
   --color-on-accent: #ffffff;
+  --color-own-message: #2563eb;
   --color-danger: #b91c1c;
   --radius: 0.75rem;
   --content-width: 40rem;
@@ -49,7 +50,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }

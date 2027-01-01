@@ -9,6 +9,8 @@ export const PASSPHRASE_MIN_LENGTH = 8
 export const PASSPHRASE_MAX_LENGTH = 100
 export const SEALED_NAME_PATTERN = /^[\w-]{254}$/
 export const SEALED_PASSPHRASE_PATTERN = /^[\w-]{574}$/
+export const ICON_SIZE = 16384
+export const SEALED_ICON_PATTERN = /^[\w-]{21884}$/
 export const MASTER_KEY_VERSION = 1
 export const WRAPPED_KEY_PATTERN = /^[\w-]{80}$/
 
@@ -154,6 +156,10 @@ export interface RevokePassRequest {
   passId: number
 }
 
+export interface DeleteMessageRequest {
+  id: string
+}
+
 export interface AdminMember {
   userId: string
   name: string | null
@@ -235,6 +241,22 @@ export interface InviteFinishRequest {
 
 export interface InviteFinishResponse {
   session: RoomSession
+}
+
+export interface ProfileResponse {
+  name: string | null
+  displayName: string | null
+  icon: string | null
+}
+
+export interface ProfileRequest {
+  displayName?: string | null
+  icon?: string | null
+}
+
+export interface IconResponse {
+  version: number
+  icon: string
 }
 
 export type ApiErrorCode =
