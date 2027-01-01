@@ -72,10 +72,12 @@ The `verify` skill explains how to read failures.
 | Environment | Where | Data |
 | --- | --- | --- |
 | Local | `app.localhost` and its subdomains | Recreated for every end-to-end run |
-| Staging | A domain registered only for staging | Kept, so that upgrades run against old rooms |
+| Staging | Before launch, the production domain. After launch, a domain registered only for staging | Disposable before launch. After launch kept, so that upgrades run against old rooms |
 | Production | The production domain | Real. Never test against it |
 
 A push to `dev` runs CI and then deploys to staging. Production is deployed from `main` by hand.
+
+The project has not launched. Until the repository owner says that real users exist, nothing deployed needs to survive: a change may break the rules above that protect deployed data (append-only migrations, permanent key formats) if the staging data is reset with it. After launch, staging must move off the production domain and its subdomains, because a passkey is bound to the domain and staging code could otherwise use production passkeys.
 
 ## Git
 

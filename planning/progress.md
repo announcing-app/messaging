@@ -4,7 +4,7 @@
 
 | 段階 | 状態 | メモ |
 |---|---|---|
-| M0 土台 | 進行中 | ローカルの完了条件は達成。残りは検証環境への反映(下の依頼待ち)と PR |
+| M0 土台 | 進行中 | ローカルの完了条件は達成。残りは検証環境への反映(下の依頼 2 件待ち)と PR |
 | M1 パスキーで入る | 進行中 | 作成、登録、入り直し、「Room を開く」は通し試験まで通過。残りは下の「次にやること」 |
 | M2 招待とメンバー | 未着手 | |
 | M3 メッセージ | 未着手 | |
@@ -18,7 +18,7 @@
 1. M1 の残り(次のセッション)。
    - パスキーの追加(系統の違う端末用)。登録済みを除外リストに入れ、1 人 5 個まで。既存のパスキーで認証してマスター鍵を取り出し、新しいパスキーで包み直す。置き場所になる最小の設定画面も要る。
    - Room 作成時のロケーションの選択(Durable Object は最初の呼び出しで場所が決まるので、作成の API に足す)。
-2. 検証環境の依頼(下)が済んだら、`dev` に push して反映ジョブを通す。反映の手順(`scripts/migrate-remote-d1.mjs`、`cf deploy`)は実際の環境でまだ動かしていないので、最初の 1 回は失敗を直す前提で見る。
+2. 検証環境の依頼(下の 2 件)が済んだら、「検証環境の準備の手順」の Claude の分を行い、`dev` に push して反映ジョブを通す。反映の手順(`scripts/migrate-remote-d1.mjs`、`cf deploy`)は実際の環境でまだ動かしていないので、最初の 1 回は失敗を直す前提で見る。ローカルでのビルド(`cf build --mode staging`)と反映のドライラン(`cf deploy --prebuilt --dry-run`)は通っている。
 3. 反映が通ったら、M0 の PR をまとめる(main から PR 用のブランチを切る。planning/ と prf-test/ は入れない)。続けて実機チェック 1(`device-check` スキル)。実機チェックは検証環境がないとできない。
 4. M1 の残りと実機チェックが済んだら、M1 の PR をまとめる。
 
@@ -35,28 +35,38 @@
 
 | 内容 | 状態 |
 |---|---|
-| 検証用ドメインの取得(Cloudflare に置く) | 未 |
-| Cloudflare の API トークンを GitHub に登録 | 未 |
+| ドメインの取得(Cloudflare に置く) | 済(2027-01-01。本番ドメイン `messaging.here`。公開までは検証環境にも使う) |
+| この PC で Cloudflare にログインする(`pnpm exec cf auth login`) | 未 |
+| GitHub に環境 `staging` を作る(管理者の権限が要る) | 未 |
 | `project.inlang/cache/` を Git の管理から外す | 済(2027-01-01) |
 | `tests/e2e/support/webauthn.ts` の削除 | 済(2027-01-01) |
 
 ### 検証環境の準備の手順
 
-1. 検証用ドメインを取得し、Cloudflare にゾーンとして追加する。**ゾーンの頂点をそのまま基準ドメインにする**(例: `example.dev` なら Room は `xxxxxxxx.example.dev`)。サブドメインの下に置くと、無料の証明書がワイルドカードを覆わない。
-2. そのゾーンの DNS に、名前 `*`、種類 AAAA、値 `100::`、プロキシ有効のレコードを 1 つ追加する(Room のサブドメインを Worker に届けるため)。頂点のレコードは反映時に自動で作られる。
-3. API トークンを作る。テンプレート「Edit Cloudflare Workers」を元に、アカウントの権限に「D1: Edit」を足し、対象をこのアカウントと検証用ゾーンに絞る。権限が足りなければ反映ジョブのエラーに出るので、そのとき足す。
-4. GitHub に登録する(`<...>` を置き換える)。
+2027-01-01 の時点の状態。
 
-```
-GH_TOKEN="$(gh auth token --user suzulabo)" gh api -X PUT repos/announcing-app/messaging/environments/staging
-GH_TOKEN="$(gh auth token --user suzulabo)" gh secret set CLOUDFLARE_API_TOKEN --env staging --repo announcing-app/messaging
-GH_TOKEN="$(gh auth token --user suzulabo)" gh secret set CLOUDFLARE_ACCOUNT_ID --env staging --repo announcing-app/messaging
-GH_TOKEN="$(gh auth token --user suzulabo)" gh variable set STAGING_BASE_DOMAIN --repo announcing-app/messaging --body '<検証用ドメイン>'
-GH_TOKEN="$(gh auth token --user suzulabo)" gh variable set D1_LOCATION_HINT --repo announcing-app/messaging --body 'apac'
-```
+- ゾーン `messaging.here` は Cloudflare にある(ネームサーバーは Cloudflare を向いている)。DNS のレコードはまだない。
+- この PC の `cf` は未ログイン。ログインは PC 全体の設定(キーチェーン)に書き込むので、ユーザーが行う。
+- GitHub の書き込み用アカウント `suzulabo` はリポジトリに書き込めるが、管理者ではない。変数とシークレットは設定できるが、環境の作成は 403 になる。
+- GitHub の変数 `D1_LOCATION_HINT` は `apac` に設定済み。
 
-- `STAGING_BASE_DOMAIN` が未設定の間、反映ジョブは自動でスキップされる。
-- リポジトリは公開なので、GitHub の Settings → Environments → staging で、反映できるブランチを `dev` だけに絞っておくとよい。
+ユーザーが行うこと(2 件)。
+
+1. プロジェクトのフォルダで `pnpm exec cf auth login` を実行し、ブラウザで承認する。
+2. GitHub の Settings → Environments → New environment で `staging` を作り、「Deployment branches and tags」を「Selected branches and tags」にして `dev` だけを足す。リポジトリが公開なので、反映用のトークンを `dev` 以外から使えないようにするため。`suzulabo` を管理者にしてもらえれば、Claude が行う。
+
+その後に Claude が行うこと。
+
+1. DNS に、名前 `*`、種類 AAAA、値 `100::`、プロキシ有効のレコードを足す(`cf dns records create`)。Room のサブドメインを Worker に届けるため。頂点のレコードは反映時に自動で作られる。
+2. 反映用の API トークンを作る(`cf accounts tokens create`)。権限は Workers の編集、D1 の編集、このゾーンのルートと DNS に絞る。値は画面に出さず、そのまま `gh secret set CLOUDFLARE_API_TOKEN --env staging` に渡す。`CLOUDFLARE_ACCOUNT_ID` も同じ環境に入れる。ログインの権限でトークンを作れなければ、ユーザーにダッシュボードで作ってもらう(テンプレート「Edit Cloudflare Workers」に「D1: Edit」を足し、対象をこのアカウントとゾーンに絞る)。
+3. 変数 `STAGING_BASE_DOMAIN` に `messaging.here` を入れる。これを入れると反映ジョブが動き始めるので、最後に行う。
+4. `dev` に push して反映ジョブを通し、失敗を直す。
+
+GitHub への書き込みは `GH_TOKEN="$(gh auth token --user suzulabo)"` を前に付け、`--repo announcing-app/messaging` を指定する。
+
+- ゾーンの頂点をそのまま基準ドメインにする(Room は `xxxxxxxx.messaging.here`)。サブドメインの下に置くと、無料の証明書がワイルドカードを覆わない。
+- 公開までは、検証環境のデータは作り直してよい(decisions.md「ドメイン」)。
+- 乱造対策(M6)が入るまで、ドメインを知っている人は誰でも Room を作れる。ドメインは公開リポジトリの CI のログに出る。
 
 ## M0 で決まったこと、計画から変わったこと
 
@@ -117,3 +127,4 @@ Cookie と通知の注入は、使い捨てのスクリプトで確かめた(リ
 - 2027-01-01 `dev` ブランチを作成し、planning/ と prf-test/ を push。
 - 2027-01-01 M0 の 1 回目。雛形、試験の 3 層(単体 28、ワーカー 21、通し 17)、ソフト認証器、CI、CLAUDE.md とスキルを作成。検証環境への反映は依頼待ち。
 - 2027-01-01 M1 の 1 回目。Room の作成、パスキーの登録、鍵の包み、入室証、入り直し、「Room を開く」を実装。試験は単体 51、ワーカー 46、通し 32。
+- 2027-01-01 本番ドメイン `messaging.here` を取得。公開までは検証環境にも使うと決定。検証環境の準備は、Cloudflare へのログインと GitHub の環境の作成(どちらもユーザー)待ち。
