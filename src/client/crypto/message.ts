@@ -37,18 +37,29 @@ export function normalizeMessageText(input: string): string | undefined {
     : undefined
 }
 
-export async function sealMessage(master: CryptoKey, binding: MessageBinding, content: MessageContent): Promise<string> {
-  const bytes = utf8(JSON.stringify({ text: content.text }))
+export async function sealContent(master: CryptoKey, binding: MessageBinding, content: object): Promise<string> {
+  const bytes = utf8(JSON.stringify(content))
   const size = (Math.floor(bytes.length / BLOCK) + 1) * BLOCK
   return await seal(master, contextOf(binding), pad(bytes, size))
 }
 
-export async function openMessage(master: CryptoKey, binding: MessageBinding, sealed: string): Promise<MessageContent> {
+export async function openContent(master: CryptoKey, binding: MessageBinding, sealed: string): Promise<Record<string, unknown>> {
   const padded = await unseal(master, contextOf(binding), sealed)
   if (padded.length === 0 || padded.length % BLOCK !== 0)
     throw new TypeError('Malformed message')
   const content: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(unpad(padded)))
-  if (typeof content !== 'object' || content === null || !('text' in content) || typeof content.text !== 'string')
+  if (typeof content !== 'object' || content === null)
     throw new TypeError('Malformed message')
-  return { text: content.text }
+  return content as Record<string, unknown>
+}
+
+export async function sealMessage(master: CryptoKey, binding: MessageBinding, content: MessageContent): Promise<string> {
+  return await sealContent(master, binding, { text: content.text })
+}
+
+export async function openMessage(master: CryptoKey, binding: MessageBinding, sealed: string): Promise<MessageContent> {
+  const { text } = await openContent(master, binding, sealed)
+  if (typeof text !== 'string')
+    throw new TypeError('Malformed message')
+  return { text }
 }
