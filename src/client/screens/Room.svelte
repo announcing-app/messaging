@@ -91,7 +91,7 @@
   <p data-testid='loading'>{m.loading()}</p>
 {:else if session && unlocked}
   {#if view === 'settings'}
-    <Settings roomId={props.roomId} onBack={() => view = 'home'} onLeft={afterLeaving} />
+    <Settings roomId={props.roomId} userId={session.userId} onBack={() => view = 'home'} onLeft={afterLeaving} />
   {:else if view === 'admin' && session.admin}
     <Admin roomId={props.roomId} onBack={() => view = 'home'} onRoleLost={withoutRole} />
   {/if}

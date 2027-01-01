@@ -168,5 +168,15 @@
   "chat_system_admin_added": "{name} が管理者になりました。",
   "chat_system_admin_removed": "{name} が管理者ではなくなりました。",
   "chat_react": "リアクション",
-  "chat_reaction": "{emoji} {count}"
+  "chat_reaction": "{emoji} {count}",
+  "profile_title": "プロフィール",
+  "profile_body": "表示名と画像は、この Room のメンバーに表示されます。どちらも暗号化されるので、サーバーからは読めません。",
+  "profile_name_label": "表示名",
+  "profile_name_hint": "空にすると、管理者が付けたユーザー名で表示されます。",
+  "profile_name_invalid": "表示名は {max} 文字以内で入力してください。",
+  "profile_name_save": "表示名を保存",
+  "profile_saved": "保存しました。",
+  "profile_picture_choose": "画像を選ぶ",
+  "profile_picture_remove": "画像を削除",
+  "profile_picture_invalid": "この画像は使えませんでした。別の画像を選んでください。"
 }

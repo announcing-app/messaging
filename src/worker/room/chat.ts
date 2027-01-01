@@ -164,11 +164,13 @@ export function unreadCount(sql: SqlStorage, userId: string): number {
 }
 
 export function chatMembers(sql: SqlStorage): ChatMember[] {
-  return sql.exec<{ id: string, name: string | null, admin: number, status: MemberStatus }>(
-    'SELECT id, name, admin, status FROM users ORDER BY position',
+  return sql.exec<{ id: string, name: string | null, display_name: string | null, icon: number | null, admin: number, status: MemberStatus }>(
+    'SELECT id, name, display_name, CASE WHEN icon IS NULL THEN NULL ELSE icon_version END AS icon, admin, status FROM users ORDER BY position',
   ).toArray().map(row => ({
     userId: row.id,
     name: row.name,
+    displayName: row.display_name,
+    icon: row.icon,
     admin: row.admin === 1,
     status: row.status,
   }))

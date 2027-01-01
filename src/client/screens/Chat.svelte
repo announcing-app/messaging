@@ -9,16 +9,19 @@
   import { randomToken } from '../../shared/base64url.ts'
   import { MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
+  import { openDisplayName, openIcon } from '../crypto/profile.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
   import { unsealText } from '../crypto/sealed.ts'
   import { errorCode, post as postJson } from '../lib/api.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
   import { passkeyNotice } from '../lib/notices.ts'
+  import { fetchIcon, iconUrl } from '../lib/profile.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
   import { m } from '../paraglide/messages.js'
   import { getLocale } from '../paraglide/runtime.js'
+  import Avatar from './Avatar.svelte'
 
   const { roomId, session, hidden, onSettings, onAdmin, onRole, onEnded }: {
     roomId: string
@@ -47,6 +50,9 @@
       key: string
       mine: boolean
       name: string | undefined
+      sender: string
+      label: string | undefined
+      icon: string | undefined
       suspended: boolean
       text: string | undefined
       time: string
@@ -104,6 +110,8 @@
   const pageTitle = document.title
   const texts = new SvelteMap<string, { rev: number, text: string | undefined }>()
   const names = new SvelteMap<string, string>()
+  const icons = new SvelteMap<string, { version: number, url: string }>()
+  let loadingIcons = Promise.resolve()
   const emojis = new SvelteMap<string, string | undefined>()
   let key: CryptoKey | undefined
   let connection: ChatConnection | undefined
@@ -209,6 +217,13 @@
         name: mine || previous === entry.sender
           ? undefined
           : (entry.sender !== null && names.get(entry.sender)) || m.member_unnamed(),
+        sender: entry.sender ?? '',
+        label: entry.sender === null
+          ? undefined
+          : names.get(entry.sender),
+        icon: entry.sender === null
+          ? undefined
+          : icons.get(entry.sender)?.url,
         suspended: member?.status === 'suspended',
         text: entry.text,
         time: timeFormat.format(date),
@@ -285,15 +300,57 @@
     const roomKey = key
     if (!roomKey)
       return
-    await Promise.all(current.map(async (member) => {
-      names.delete(member.userId)
-      if (member.name === null)
-        return
-      try {
-        names.set(member.userId, await unsealText(roomKey, { purpose: 'username', roomId, id: member.userId }, member.name))
+    await Promise.all(current.map(async ({ userId, name, displayName }) => {
+      let shown: string | undefined
+      for (const open of [
+        displayName !== null && (() => openDisplayName(roomKey, { roomId, userId }, displayName)),
+        name !== null && (() => unsealText(roomKey, { purpose: 'username', roomId, id: userId }, name)),
+      ]) {
+        if (shown !== undefined || !open)
+          continue
+        try {
+          shown = await open()
+        }
+        catch {}
       }
-      catch {}
+      if (shown === undefined)
+        names.delete(userId)
+      else
+        names.set(userId, shown)
     }))
+  }
+
+  function dropIcon(userId: string) {
+    const shown = icons.get(userId)
+    if (shown)
+      URL.revokeObjectURL(shown.url)
+    icons.delete(userId)
+  }
+
+  function loadIcons(current: ChatMember[]) {
+    loadingIcons = loadingIcons.then(async () => {
+      const roomKey = key
+      if (!roomKey)
+        return
+      for (const { userId, icon } of current) {
+        if (icon === null) {
+          dropIcon(userId)
+          continue
+        }
+        if (icons.get(userId)?.version === icon)
+          continue
+        try {
+          const reply = await fetchIcon(userId)
+          const image = await openIcon(roomKey, { roomId, userId }, reply.icon)
+          dropIcon(userId)
+          icons.set(userId, {
+            version: reply.version,
+            url: iconUrl(image),
+          })
+        }
+        catch {}
+      }
+    })
   }
 
   function toBottom() {
@@ -327,6 +384,7 @@
         reveal(frame.messages),
         revealNames(frame.members),
       ])
+      loadIcons(frame.members)
       const fresh = !timeline || frame.reset
       const stick = atBottom
       timeline = applyHello(timeline, frame)
@@ -394,6 +452,7 @@
     }
     else if (frame.t === 'members') {
       await revealNames(frame.members)
+      loadIcons(frame.members)
       members = frame.members
       showRole(frame.members)
     }
@@ -576,6 +635,10 @@
     return () => {
       closed = true
       connection?.close()
+      for (const userId of [
+        ...icons.keys(),
+      ])
+        dropIcon(userId)
       viewport?.removeEventListener('resize', fit)
       viewport?.removeEventListener('scroll', fit)
       document.removeEventListener('visibilitychange', seen)
@@ -630,6 +693,7 @@
                 { mine: row.mine },
               ]} data-testid='message' data-mine={row.mine} data-state={row.state}>
                 {#if row.name !== undefined}
+                  <span class='face'><Avatar userId={row.sender} name={row.label} src={row.icon} /></span>
                   <p class='sender' data-testid='message-sender'>
                     {row.name}{#if row.suspended}<span class='status'>{m.member_suspended()}</span>{/if}
                   </p>
@@ -911,6 +975,17 @@
 
   .message.mine {
     justify-items: end;
+  }
+
+  .message:not(.mine) {
+    position: relative;
+    padding-left: 2.5rem;
+  }
+
+  .face {
+    position: absolute;
+    top: 0.5rem;
+    left: 0;
   }
 
   .sender {

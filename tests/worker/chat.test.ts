@@ -51,6 +51,8 @@ describe('connecting', () => {
         {
           userId: ownerId,
           name: null,
+          displayName: null,
+          icon: null,
           admin: true,
           status: 'active',
         },
@@ -787,12 +789,16 @@ describe('when access ends', () => {
         {
           userId: ownerId,
           name: null,
+          displayName: null,
+          icon: null,
           admin: true,
           status: 'active',
         },
         {
           userId: member.userId,
           name: expect.any(String),
+          displayName: null,
+          icon: null,
           admin: false,
           status: 'suspended',
         },

@@ -46,6 +46,8 @@ export interface Reaction {
 export interface ChatMember {
   userId: string
   name: string | null
+  displayName: string | null
+  icon: number | null
   admin: boolean
   status: MemberStatus
 }

@@ -11,9 +11,11 @@
   import Devices from './Devices.svelte'
   import Leave from './Leave.svelte'
   import Notice from './Notice.svelte'
+  import Profile from './Profile.svelte'
 
-  const { roomId, onBack, onLeft }: {
+  const { roomId, userId, onBack, onLeft }: {
     roomId: string
+    userId: string
     onBack: () => void
     onLeft: () => void
   } = $props()
@@ -160,6 +162,8 @@
     <button type='button' class='secondary' data-testid='settings-back' onclick={onBack}>{m.settings_back()}</button>
     <h1>{m.settings_title()}</h1>
   </header>
+
+  <Profile {roomId} {userId} />
 
   <section>
     <h2>{m.passkeys_title()}</h2>

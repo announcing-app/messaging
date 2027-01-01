@@ -168,5 +168,15 @@
   "chat_system_admin_added": "{name} became an admin.",
   "chat_system_admin_removed": "{name} is no longer an admin.",
   "chat_react": "React",
-  "chat_reaction": "{emoji} {count}"
+  "chat_reaction": "{emoji} {count}",
+  "profile_title": "Profile",
+  "profile_body": "The members of this room see your display name and picture. Both are encrypted, so the server cannot read them.",
+  "profile_name_label": "Display name",
+  "profile_name_hint": "Leave it empty to be shown with the username an admin gave you.",
+  "profile_name_invalid": "Enter a display name of up to {max} characters.",
+  "profile_name_save": "Save the display name",
+  "profile_saved": "Saved.",
+  "profile_picture_choose": "Choose a picture",
+  "profile_picture_remove": "Remove the picture",
+  "profile_picture_invalid": "This picture could not be used. Choose another one."
 }

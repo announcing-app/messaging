@@ -1,5 +1,5 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
-import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
+import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, IconResponse, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, ProfileRequest, ProfileResponse, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
 import type { ChatMessage, ClientFrame, CloseReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
@@ -29,6 +29,7 @@ export const INVITE_LIFETIME = 30 * DAY
 
 export type RoomError =
   | 'room_exists'
+  | 'not_found'
   | 'room_not_found'
   | 'setup_unavailable'
   | 'challenge_expired'
@@ -835,6 +836,66 @@ export class Room extends DurableObject<Env> {
     if (result.value)
       this.#broadcast({ t: 'message', message: result.value })
     return ok(null)
+  }
+
+  async profile(passToken: string | undefined): Promise<Result<ProfileResponse>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    const row = this.#sql.exec<{ name: string | null, display_name: string | null, icon: string | null }>(
+      'SELECT name, display_name, icon FROM users WHERE id = ?',
+      pass.user_id,
+    ).one()
+    return ok({ name: row.name, displayName: row.display_name, icon: row.icon })
+  }
+
+  async setProfile(input: { passToken: string | undefined, profile: ProfileRequest }): Promise<Result<null>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const { displayName, icon } = input.profile
+    const result = this.ctx.storage.transactionSync((): Result<null> => {
+      const pass = hash
+        ? this.#pass(hash, Date.now())
+        : undefined
+      if (!pass)
+        return fail('not_entered')
+      if (displayName !== undefined)
+        this.#sql.exec('UPDATE users SET display_name = ? WHERE id = ?', displayName, pass.user_id)
+      if (icon !== undefined)
+        this.#sql.exec('UPDATE users SET icon = ?, icon_version = icon_version + 1 WHERE id = ?', icon, pass.user_id)
+      return ok(null)
+    })
+    if (result.ok) {
+      this.#broadcast({
+        t: 'members',
+        members: chatMembers(this.#sql),
+      })
+    }
+    return result
+  }
+
+  async icon(input: { passToken: string | undefined, userId: string }): Promise<Result<IconResponse>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    const row = this.#sql.exec<{ icon: string | null, icon_version: number }>(
+      'SELECT icon, icon_version FROM users WHERE id = ?',
+      input.userId,
+    ).toArray()[0]
+    return row?.icon
+      ? ok({ version: row.icon_version, icon: row.icon })
+      : fail('not_found')
   }
 
   async leave(passToken: string | undefined): Promise<Result<null>> {
