@@ -25,7 +25,7 @@
 |---|---|
 | 検証用ドメインの取得(Cloudflare に置く) | 未 |
 | Cloudflare の API トークンを GitHub に登録 | 未 |
-| `project.inlang/cache/` を Git の管理から外す(下の「削除の依頼」) | 未 |
+| `project.inlang/cache/` を Git の管理から外す | 済(2027-01-01) |
 
 ### 検証環境の準備の手順
 
