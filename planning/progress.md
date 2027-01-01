@@ -4,7 +4,7 @@
 
 | 段階 | 状態 | メモ |
 |---|---|---|
-| M0 土台 | 進行中 | 検証環境は稼働中(ローカルから反映し、通し試験も通過)。残りは CI からの自動反映(API トークンの登録待ち)と PR |
+| M0 土台 | 進行中 | 完了条件は達成(検証環境は稼働中で、`dev` への push で自動反映される)。残りは PR |
 | M1 パスキーで入る | 進行中 | 作成、登録、入り直し、「Room を開く」は通し試験まで通過。残りは下の「次にやること」 |
 | M2 招待とメンバー | 未着手 | |
 | M3 メッセージ | 未着手 | |
@@ -18,9 +18,8 @@
 1. M1 の残り(次のセッション)。
    - パスキーの追加(系統の違う端末用)。登録済みを除外リストに入れ、1 人 5 個まで。既存のパスキーで認証してマスター鍵を取り出し、新しいパスキーで包み直す。置き場所になる最小の設定画面も要る。
    - Room 作成時のロケーションの選択(Durable Object は最初の呼び出しで場所が決まるので、作成の API に足す)。
-2. API トークンの登録(下の依頼)が済んだら、変数 `STAGING_BASE_DOMAIN` に `messaging.here` を入れ、`dev` に push して CI の反映ジョブを通す。トークンの権限が足りなければジョブのエラーに出るので、そのとき足してもらう。
-3. CI の反映が通ったら、M0 の PR をまとめる(main から PR 用のブランチを切る。planning/ と prf-test/ は入れない)。実機チェック 1(`device-check` スキル)は、検証環境が動いているので今でもできる。
-4. M1 の残りと実機チェックが済んだら、M1 の PR をまとめる。
+2. M0 の PR をまとめる(main から PR 用のブランチを切る。planning/ と prf-test/ は入れない)。実機チェック 1(`device-check` スキル)は、検証環境が動いているので今でもできる。
+3. M1 の残りと実機チェックが済んだら、M1 の PR をまとめる。
 
 ## 相談して決まったこと(M1)
 
@@ -38,22 +37,9 @@
 | ドメインの取得(Cloudflare に置く) | 済(2027-01-01。本番ドメイン `messaging.here`。公開までは検証環境にも使う) |
 | この PC で Cloudflare にログインする(`pnpm exec cf auth login`) | 済(2027-01-01) |
 | `suzulabo` をリポジトリの管理者にする | 済(2027-01-01) |
-| Cloudflare の API トークンを作り、GitHub に登録する(下の手順) | 未 |
+| Cloudflare の API トークンを GitHub に登録する | 済(2027-01-01。Claude が作成して登録) |
 | `project.inlang/cache/` を Git の管理から外す | 済(2027-01-01) |
 | `tests/e2e/support/webauthn.ts` の削除 | 済(2027-01-01) |
-
-### API トークンの作成と登録(ユーザー)
-
-`cf auth login` の権限では API トークンを作れない(トークンの管理は OAuth の対象外で、403 になる)。ダッシュボードで作る。
-
-1. Cloudflare のダッシュボード → My Profile → API Tokens → Create Token で、テンプレート「Edit Cloudflare Workers」を選ぶ。
-2. 権限に「Account / D1 / Edit」を足す。
-3. Account Resources をこのアカウントだけに、Zone Resources を `messaging.here` だけに絞って作成する。
-4. 次を実行し、表示されたトークンを貼り付ける。
-
-```
-GH_TOKEN="$(gh auth token --user suzulabo)" gh secret set CLOUDFLARE_API_TOKEN --env staging --repo announcing-app/messaging
-```
 
 ### 検証環境の状態
 
@@ -66,11 +52,13 @@ GH_TOKEN="$(gh auth token --user suzulabo)" gh secret set CLOUDFLARE_API_TOKEN -
 | Worker `messaging-staging` | ローカルから反映済み(`cf build --mode staging` → `scripts/migrate-remote-d1.mjs` → `cf deploy --prebuilt`。直しは要らなかった)。`https://messaging.here` と Room のサブドメインが応答する |
 | 通し試験 | `E2E_BASE_ORIGIN=https://messaging.here pnpm e2e` で 31 件通過、1 件は外部環境では対象外 |
 | GitHub の環境 `staging` | 作成済み。反映できるブランチは `dev` だけ |
-| GitHub のシークレット(環境 `staging`) | `CLOUDFLARE_ACCOUNT_ID` は登録済み。`CLOUDFLARE_API_TOKEN` は未 |
-| GitHub の変数 | `D1_LOCATION_HINT` は `apac`。`STAGING_BASE_DOMAIN` は未設定(入れると反映ジョブが動き始めるので、トークンの登録後に入れる) |
+| 反映用の API トークン | 名前は `messaging-staging deploy (GitHub Actions)`。アカウントが所有する。権限は Workers Scripts Write、D1 Write、Account Settings Read(このアカウント)と、Workers Routes Write、Zone Read(このゾーン)。期限なし。値は GitHub にしかない |
+| GitHub のシークレット(環境 `staging`) | `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN` を登録済み |
+| GitHub の変数 | `D1_LOCATION_HINT` は `apac`、`STAGING_BASE_DOMAIN` は `messaging.here`。`STAGING_BASE_DOMAIN` を空にすると反映ジョブが止まる |
 
 - GitHub への書き込みは `GH_TOKEN="$(gh auth token --user suzulabo)"` を前に付け、`--repo announcing-app/messaging` を指定する。
-- この PC からは `BASE_DOMAIN=messaging.here pnpm exec cf build --mode staging && BASE_DOMAIN=messaging.here pnpm exec cf deploy --prebuilt` で直接反映できる(CI が通るようになったら、ふだんは CI に任せる)。
+- この PC からも `BASE_DOMAIN=messaging.here pnpm exec cf build --mode staging && BASE_DOMAIN=messaging.here pnpm exec cf deploy --prebuilt` で直接反映できるが、ふだんは CI に任せる。
+- この PC の `cf` のログインには、API トークンを作る権限(`account_api_tokens:create`、`user-api-tokens.write`)が付いている。外すときは、ユーザーが `pnpm exec cf auth login --force` で 2 つをオフにして承認し直す。
 - ゾーンの頂点をそのまま基準ドメインにしている(Room は `xxxxxxxx.messaging.here`)。サブドメインの下に置くと、無料の証明書がワイルドカードを覆わない。
 - 公開までは、検証環境のデータは作り直してよい(decisions.md「ドメイン」)。通し試験を向けるたびに試験用の Room が増えるので、公開の前に消す。
 - 乱造対策(M6)が入るまで、ドメインを知っている人は誰でも Room を作れる。ドメインは公開リポジトリの CI のログに出る。
@@ -135,4 +123,4 @@ Cookie と通知の注入は、使い捨てのスクリプトで確かめた(リ
 - 2027-01-01 `dev` ブランチを作成し、planning/ と prf-test/ を push。
 - 2027-01-01 M0 の 1 回目。雛形、試験の 3 層(単体 28、ワーカー 21、通し 17)、ソフト認証器、CI、CLAUDE.md とスキルを作成。検証環境への反映は依頼待ち。
 - 2027-01-01 M1 の 1 回目。Room の作成、パスキーの登録、鍵の包み、入室証、入り直し、「Room を開く」を実装。試験は単体 51、ワーカー 46、通し 32。
-- 2027-01-01 本番ドメイン `messaging.here` を取得。公開までは検証環境にも使うと決定。検証環境を準備し、ローカルから反映して通し試験を通した。CI からの自動反映は API トークンの登録待ち。
+- 2027-01-01 本番ドメイン `messaging.here` を取得。公開までは検証環境にも使うと決定。検証環境を準備し、ローカルから反映して通し試験を通した。反映用の API トークンを作って GitHub に登録し、CI からの自動反映を有効にした。
