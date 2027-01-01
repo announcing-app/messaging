@@ -39,6 +39,7 @@
   let items = $state.raw<Item[]>()
   let more = $state(false)
   let loading = $state(false)
+  let unavailable = $state(false)
   let phase = $state<Phase>('browse')
   let message = $state<string>()
   let viewed = $state.raw<{ picture: Picture, label: string }>()
@@ -67,7 +68,6 @@
   function load(older: boolean) {
     queue = queue.then(async () => {
       loading = true
-      message = undefined
       try {
         const current = items ?? []
         const page = await fetchImages(older
@@ -85,11 +85,12 @@
           ...fresh,
           ...rest,
         ]
+        unavailable = false
         if (older || rest.length === 0)
           more = page.more
       }
       catch {
-        message = m.error_generic()
+        unavailable = true
       }
       loading = false
     })
@@ -187,8 +188,8 @@
       : m.images_select_hint()}</p>
   {/if}
 
-  {#if message && phase === 'browse'}
-    <Notice>{message}</Notice>
+  {#if unavailable}
+    <Notice>{m.error_generic()}</Notice>
   {/if}
 
   {#if !items && loading}

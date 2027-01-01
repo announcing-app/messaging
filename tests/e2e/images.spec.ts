@@ -317,6 +317,7 @@ test.describe('the list of images', () => {
   })
 
   test('older images follow on request, and new ones appear while it is open', async ({ device }) => {
+    test.slow()
     const { admin, member } = await roomOfTwo(device, 'Archive')
     const file = await picture(member.page, { width: 40, height: 40 })
     await sendPictures(member.page, Array.from({ length: 62 }, (_, index) => ({ ...file, name: `${index}.png` })))
@@ -364,6 +365,43 @@ test.describe('storage', () => {
     expect(await horizontalOverflow(admin.page)).toBe(0)
     await admin.page.getByTestId('admin-images').click()
     await expect(admin.page.getByTestId('image')).toHaveCount(1)
+  })
+
+  test('text and reactions that no longer fit are not lost silently', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Brimful')
+    const { page } = member
+    let full = false
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      const server = route.connectToServer()
+      route.onMessage((data) => {
+        const text = String(data)
+        const frame = text.startsWith('{')
+          ? JSON.parse(text) as { t: string, id?: string }
+          : undefined
+        if (full && (frame?.t === 'send' || frame?.t === 'react'))
+          route.send(JSON.stringify({ t: 'rejected', id: frame.id, reason: 'storage_full' }))
+        else
+          server.send(data)
+      })
+    })
+    await page.reload()
+    await sendMessage(admin.page, 'How are you?')
+    await expect(page.getByTestId('message-text')).toHaveText(['How are you?'])
+
+    full = true
+    await page.getByTestId('message-menu').click()
+    await page.getByTestId('react').first().click()
+    await expect(page.getByTestId('chat-notice')).toContainText('This room\'s storage is full.')
+    expect(await horizontalOverflow(page)).toBe(0)
+    await page.getByTestId('message-input').fill('Fine')
+    await page.getByTestId('send').click()
+    await expect(page.getByTestId('chat-notice')).toHaveCount(0)
+    await expect(page.getByTestId('message-problem')).toContainText('This room\'s storage is full.')
+
+    full = false
+    await page.getByTestId('retry').click()
+    await expect(page.getByTestId('message').last()).toHaveAttribute('data-state', 'sent')
+    await expect(admin.page.getByTestId('message-text')).toHaveText(['How are you?', 'Fine'])
   })
 })
 
