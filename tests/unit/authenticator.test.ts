@@ -154,6 +154,24 @@ describe('soft authenticator', () => {
     })).rejects.toMatchObject({ name: 'NotAllowedError' })
   })
 
+  it('removes a credential when told that the server does not know it', async () => {
+    const authenticator = new SoftAuthenticator()
+    const kept = await authenticator.create(origin, creation('dXNlci0x'))
+    const unknown = await authenticator.create(origin, creation('dXNlci0y'))
+    authenticator.signalUnknown('other.localhost', unknown.id)
+    expect(authenticator.credentials()).toHaveLength(2)
+    authenticator.signalUnknown(rpId, unknown.id)
+    expect(authenticator.credentials().map(credential => credential.id)).toEqual([kept.id])
+    expect(authenticator.signals).toEqual([unknown.id, unknown.id])
+    expect(authenticator.operations).toEqual(['create', 'create'])
+
+    const stubborn = new SoftAuthenticator({ honorsSignals: false })
+    const stays = await stubborn.create(origin, creation())
+    stubborn.signalUnknown(rpId, stays.id)
+    expect(stubborn.credentials()).toHaveLength(1)
+    expect(stubborn.signals).toEqual([stays.id])
+  })
+
   it('fails once when the user cancels', async () => {
     const authenticator = new SoftAuthenticator()
     authenticator.failNext()
