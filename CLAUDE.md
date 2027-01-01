@@ -61,9 +61,10 @@ The `verify` skill explains how to read failures.
 - A message body is sealed with `src/client/crypto/message.ts`, under a key derived for that one message and bound to the room, the sender and the message identifier. The server cannot move it to another sender or message. It is padded to a multiple of 64 bytes.
 - A member's display name and icon are sealed with `src/client/crypto/profile.ts`, under keys bound to the room and the member. The icon is cut to a 128-pixel JPEG in the browser and padded to a fixed size. It is stored in the `Room` object, and other members fetch it one member at a time.
 - A reaction is one emoji, sealed with `src/client/crypto/reaction.ts` under a key bound to the room, the member and the message, and padded so that every sealed reaction has the same length. The server knows who reacted to which message, not with what.
+- An image and its thumbnail are sealed as bytes with `src/client/crypto/image.ts`, under two keys bound to the room, the sender and the message. The width, height and type are sealed as the body of the message. The browser accepts only WebP and JPEG as the type, because it opens the decrypted data. Images are not padded: the server sees their size.
 - The server accepts a new passkey only from an entry pass that was issued by a passkey authentication within the last ten minutes (`RECENT_AUTH_LIFETIME`). Use the same check for other actions that need a fresh confirmation. Admin actions go through `#admin` in the `Room` object, which requires an admin's entry pass with that fresh authentication.
 - `src/client/lib/passkey.ts` builds the JSON sent to the server by hand. Do not use `credential.toJSON()`: it includes the PRF output.
-- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts`, `invite.test.ts`, `sealed.test.ts`, `message.test.ts`, `reaction.test.ts` and `profile.test.ts` pin them. To change one, add a new version next to the old one.
+- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts`, `invite.test.ts`, `sealed.test.ts`, `message.test.ts`, `reaction.test.ts`, `profile.test.ts` and `image.test.ts` pin them. To change one, add a new version next to the old one.
 
 ## Messages
 
@@ -74,6 +75,14 @@ The `verify` skill explains how to read failures.
 - A socket belongs to the entry pass it was opened with. When that pass stops being valid, the room sends a `closed` frame and then closes the socket. The frame is required: the close code does not always reach the page (the local preview server does not deliver it).
 - Authenticating again in a browser that holds a pass of the same member renews that pass in place, so its sockets stay open.
 - `src/client/lib/timeline.ts` applies frames to the list of messages without touching the DOM. `src/client/lib/socket.ts` reconnects and reports the connection state. `Chat.svelte` stays mounted behind the settings and admin screens, so the connection and the scroll position survive.
+
+## Images and storage
+
+- An image is a message of the kind `image`. It is sent over HTTP as a form (`POST /api/room/images`), not over the socket, and then reaches everyone as a `message` frame. The sealed bytes are in the `images` table, apart from the messages, and are fetched one at a time.
+- `src/client/lib/images.ts` redraws every image on a canvas before sending it. That limits the size and removes what the camera wrote into the file, such as the location.
+- `src/client/lib/thumbnails.ts` loads the thumbnails near the visible part of a list, a few at a time, and keeps them in memory only. The chat and the image list share one instance, created in `Room.svelte`.
+- `room.used` is the number of sealed bytes stored: message bodies, reactions, images, thumbnails and icons. SQLite triggers maintain it, so code that writes these columns does not count anything itself. A new kind of stored content needs its own trigger and a term in `recountStorage`.
+- An image is refused when it would exceed `room.capacity`. Text and reactions may exceed it by `TEXT_RESERVE`, so that a room that is full of images can still talk. System messages and icons are never refused.
 
 ## Testing
 
