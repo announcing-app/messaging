@@ -1,0 +1,9 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "app_name": "Messaging",
+  "loading": "読み込み中…",
+  "load_failed": "ページを読み込めませんでした。通信状況を確認して、もう一度お試しください。",
+  "base_tagline": "ブラウザだけで使える、グループのためのチャットです。",
+  "room_placeholder": "この Room はまだ利用できません。",
+  "not_found": "このアドレスには何もありません。"
+}
