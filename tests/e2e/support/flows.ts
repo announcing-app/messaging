@@ -68,10 +68,32 @@ export async function inviteMember(page: Page, name: string): Promise<string> {
   return await readInviteLink(page)
 }
 
+export async function openMember(page: Page, name: string): Promise<void> {
+  await page.getByTestId('member').filter({ hasText: name }).getByTestId('open-member').click()
+  await expect(page.getByTestId('member-title')).toHaveText(name)
+}
+
+export async function hasRoomKey(page: Page): Promise<boolean> {
+  return await page.evaluate(() => new Promise<boolean>((resolve, reject) => {
+    const request = indexedDB.open('messaging', 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('keys')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const database = request.result
+      const read = database.transaction('keys', 'readonly').objectStore('keys').get('master')
+      read.onerror = () => reject(read.error)
+      read.onsuccess = () => {
+        database.close()
+        resolve(read.result !== undefined)
+      }
+    }
+  }))
+}
+
 export async function reinvite(page: Page, name: string): Promise<string> {
-  const member = page.getByTestId('member').filter({ hasText: name })
-  await member.getByTestId('reinvite').click()
-  await member.getByTestId('reinvite-yes').click()
+  await openMember(page, name)
+  await page.getByTestId('reinvite').click()
+  await page.getByTestId('reinvite-yes').click()
   return await readInviteLink(page)
 }
 

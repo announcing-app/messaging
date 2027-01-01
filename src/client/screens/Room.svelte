@@ -2,7 +2,7 @@
   import type { RoomSession } from '../../shared/api.ts'
   import { onMount, untrack } from 'svelte'
   import { readInviteSecret } from '../lib/invites.ts'
-  import { loadMasterKey } from '../lib/keystore.ts'
+  import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
   import { m } from '../paraglide/messages.js'
   import Admin from './Admin.svelte'
   import Enter from './Enter.svelte'
@@ -23,6 +23,7 @@
   let session = $state(untrack(() => props.session))
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin'>('home')
+  let left = $state(false)
 
   function clearSetupLink() {
     if (setupToken)
@@ -42,8 +43,23 @@
       location.reload()
   }
 
+  function afterLeaving() {
+    session = null
+    unlocked = false
+    view = 'home'
+    left = true
+  }
+
+  function withoutRole() {
+    if (session)
+      session = { ...session, admin: false }
+    view = 'home'
+  }
+
   onMount(async () => {
     try {
+      if (!session)
+        await clearMasterKey()
       unlocked = await loadMasterKey() !== undefined
     }
     catch {
@@ -59,11 +75,13 @@
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
 {:else if session && unlocked && view === 'settings'}
-  <Settings roomId={props.roomId} onBack={() => view = 'home'} />
+  <Settings roomId={props.roomId} onBack={() => view = 'home'} onLeft={afterLeaving} />
 {:else if session && unlocked && view === 'admin' && session.admin}
-  <Admin roomId={props.roomId} onBack={() => view = 'home'} />
+  <Admin roomId={props.roomId} onBack={() => view = 'home'} onRoleLost={withoutRole} />
 {:else if session && unlocked}
   <Home {session} onSettings={() => view = 'settings'} onAdmin={() => view = 'admin'} />
+{:else if left}
+  <p data-testid='left'>{m.left_body()}</p>
 {:else if inviteSecret && !session}
   <Join roomId={props.roomId} secret={inviteSecret} onDone={entered} />
 {:else if setupToken && !session}

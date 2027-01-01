@@ -1,4 +1,14 @@
-import type { AdminMember, AdminState, CreateInviteRequest, SetPassphraseRequest } from '../../shared/api.ts'
+import type {
+  AdminMember,
+  AdminState,
+  CreateInviteRequest,
+  MemberRequest,
+  RenameMemberRequest,
+  RevokeMemberPassRequest,
+  SetJoiningRequest,
+  SetPassphraseRequest,
+  SetRoleRequest,
+} from '../../shared/api.ts'
 import type { SealContext } from '../crypto/sealed.ts'
 import { newUserId } from '../../shared/handle.ts'
 import { deriveInviteAccess, inviteIdOf, newInviteSecret, wrapMasterKeyForInvite } from '../crypto/invite.ts'
@@ -14,6 +24,7 @@ export interface Member extends Omit<AdminMember, 'name'> {
 export interface AdminView {
   userId: string
   passphrase: string | undefined
+  joiningPaused: boolean
   members: Member[]
   memberLimit: number
 }
@@ -41,6 +52,7 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
   return {
     userId: state.userId,
     passphrase: await reveal(key, { purpose: 'passphrase', roomId, id: roomId }, state.passphrase),
+    joiningPaused: state.joiningPaused,
     members: await Promise.all(state.members.map(async member => ({
       ...member,
       name: await reveal(key, { purpose: 'username', roomId, id: member.userId }, member.name),
@@ -58,6 +70,39 @@ export async function savePassphrase(roomId: string, passphrase: string): Promis
     passphrase: await sealText(await roomKey(), { purpose: 'passphrase', roomId, id: roomId }, passphrase),
   }
   return await view(roomId, await post<AdminState>('/api/room/admin/passphrase', body))
+}
+
+export async function renameMember(roomId: string, userId: string, name: string): Promise<AdminView> {
+  const body: RenameMemberRequest = {
+    userId,
+    name: await sealText(await roomKey(), { purpose: 'username', roomId, id: userId }, name),
+  }
+  return await view(roomId, await post<AdminState>('/api/room/admin/members/rename', body))
+}
+
+export async function suspendMember(roomId: string, userId: string): Promise<AdminView> {
+  const body: MemberRequest = { userId }
+  return await view(roomId, await post<AdminState>('/api/room/admin/members/suspend', body))
+}
+
+export async function setRole(roomId: string, userId: string, admin: boolean): Promise<AdminView> {
+  const body: SetRoleRequest = { userId, admin }
+  return await view(roomId, await post<AdminState>('/api/room/admin/members/role', body))
+}
+
+export async function revokeInvite(roomId: string, userId: string): Promise<AdminView> {
+  const body: MemberRequest = { userId }
+  return await view(roomId, await post<AdminState>('/api/room/admin/invites/revoke', body))
+}
+
+export async function revokeMemberPass(roomId: string, userId: string, passId: number): Promise<AdminView> {
+  const body: RevokeMemberPassRequest = { userId, passId }
+  return await view(roomId, await post<AdminState>('/api/room/admin/passes/revoke', body))
+}
+
+export async function setJoining(roomId: string, paused: boolean): Promise<AdminView> {
+  const body: SetJoiningRequest = { paused }
+  return await view(roomId, await post<AdminState>('/api/room/admin/joining', body))
 }
 
 export async function createInvite(input: {

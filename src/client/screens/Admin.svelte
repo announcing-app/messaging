@@ -5,17 +5,19 @@
   import { onDestroy, onMount } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { createInvite, fetchAdmin, savePassphrase } from '../lib/admin.ts'
+  import { createInvite, fetchAdmin, renameMember, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
+  import AdminMember from './AdminMember.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, onBack }: {
+  const { roomId, onBack, onRoleLost }: {
     roomId: string
     onBack: () => void
+    onRoleLost: () => void
   } = $props()
 
   type Phase = 'locked' | 'unlocking' | 'ready' | 'working'
@@ -27,13 +29,15 @@
   let saved = $state(false)
   let newPassphrase = $state('')
   let memberName = $state('')
-  let confirming = $state<string>()
+  let selectedId = $state<string>()
   let link = $state<{ name: string, url: string }>()
   let copied = $state(false)
   let masterKey: Uint8Array<ArrayBuffer> | undefined
   let entry: Prepared<AuthOptionsResponse> | undefined
 
   const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
+  const selected = $derived(view?.members.find(member => member.userId === selectedId))
+  const loneAdmin = $derived(view !== undefined && view.members.filter(member => member.admin && member.status === 'active').length < 2)
 
   function nameOf(member: Member): string {
     return member.name ?? m.member_unnamed()
@@ -56,6 +60,8 @@
       return m.admin_forbidden()
     if (error.code === 'passphrase_required')
       return m.passphrase_unset()
+    if (error.code === 'last_admin')
+      return m.last_admin()
     if (error.code === 'member_limit')
       return m.invite_limit({ limit: view?.memberLimit ?? 0 })
     return error.code === 'unknown_credential'
@@ -77,7 +83,7 @@
     masterKey?.fill(0)
     masterKey = undefined
     link = undefined
-    confirming = undefined
+    selectedId = undefined
     message = reason
     phase = 'locked'
     prepareQuietly()
@@ -111,22 +117,32 @@
     phase = 'ready'
   }
 
-  async function run(action: (key: Uint8Array<ArrayBuffer>) => Promise<void>) {
+  async function run(action: (key: Uint8Array<ArrayBuffer>) => Promise<void>): Promise<boolean> {
     if (!masterKey)
-      return
+      return false
     message = undefined
     saved = false
     phase = 'working'
     try {
       await action(masterKey)
       phase = 'ready'
+      return true
     }
     catch (error) {
-      if (error instanceof ApiError && (error.code === 'auth_required' || error.code === 'not_entered'))
-        return lock(m.admin_confirm_again())
+      if (error instanceof ApiError && (error.code === 'auth_required' || error.code === 'not_entered')) {
+        lock(m.admin_confirm_again())
+        return false
+      }
       message = notice(error)
       phase = 'ready'
+      return false
     }
+  }
+
+  async function update(change: () => Promise<AdminView>): Promise<boolean> {
+    return await run(async () => {
+      view = await change()
+    })
   }
 
   async function changePassphrase(event: SubmitEvent) {
@@ -158,17 +174,10 @@
         member,
       })
       view = created.view
-      confirming = undefined
+      selectedId = undefined
       memberName = ''
       copied = false
       link = { name, url: created.link }
-    })
-  }
-
-  async function askAgain(userId: string) {
-    await run(async () => {
-      view = await fetchAdmin(roomId)
-      confirming = userId
     })
   }
 
@@ -181,6 +190,22 @@
       return
     }
     await invite({ name }, name)
+  }
+
+  async function open(userId: string) {
+    if (await update(() => fetchAdmin(roomId)))
+      selectedId = userId
+  }
+
+  async function changeRole(member: Member, admin: boolean) {
+    const done = await update(() => setRole(roomId, member.userId, admin))
+    if (done && !admin && member.userId === view?.userId)
+      onRoleLost()
+  }
+
+  async function suspend(member: Member) {
+    if (await update(() => suspendMember(roomId, member.userId)))
+      selectedId = undefined
   }
 
   async function copy() {
@@ -228,6 +253,28 @@
       <p>{m.invite_link_once()}</p>
       <button type='button' class='secondary' data-testid='invite-done' onclick={() => link = undefined}>{m.invite_done()}</button>
     </section>
+  {:else if selected}
+    {#if message}
+      <Notice>{message}</Notice>
+    {/if}
+    {#key selected.userId}
+      <AdminMember
+        member={selected}
+        self={selected.userId === view.userId}
+        busy={phase !== 'ready'}
+        canInvite={view.passphrase !== undefined}
+        onBack={() => {
+          message = undefined
+          selectedId = undefined
+        }}
+        onRename={name => update(() => renameMember(roomId, selected.userId, name))}
+        onInvite={() => invite({ userId: selected.userId }, nameOf(selected))}
+        onRevokeInvite={() => update(() => revokeInvite(roomId, selected.userId))}
+        onRole={admin => changeRole(selected, admin)}
+        onSuspend={() => suspend(selected)}
+        onRevokePass={passId => update(() => revokeMemberPass(roomId, selected.userId, passId))}
+      />
+    {/key}
   {:else}
     {#if message}
       <Notice>{message}</Notice>
@@ -274,47 +321,29 @@
     <section>
       <h2>{m.members_title()}</h2>
       <p data-testid='member-count'>{m.members_count({ count: view.members.length, limit: view.memberLimit })}</p>
+      {#if loneAdmin}
+        <p class='value' data-testid='lone-admin'>{m.admin_lone_warning()}</p>
+      {/if}
       <ul data-testid='members'>
         {#each view.members as member (member.userId)}
           <li data-testid='member' data-status={member.status}>
-            <div class='who'>
-              <span class='name'>{nameOf(member)}</span>
-              <span class='tags'>
-                {#if member.userId === view.userId}
-                  <span>{m.member_you()}</span>
-                {/if}
-                {#if member.admin}
-                  <span>{m.member_admin()}</span>
-                {/if}
-                {#if statusOf(member)}
-                  <span>{statusOf(member)}</span>
-                {/if}
+            <button type='button' class='row' data-testid='open-member' disabled={phase !== 'ready'} onclick={() => open(member.userId)}>
+              <span class='who'>
+                <span class='name'>{nameOf(member)}</span>
+                <span class='tags'>
+                  {#if member.userId === view.userId}
+                    <span>{m.member_you()}</span>
+                  {/if}
+                  {#if member.admin}
+                    <span>{m.member_admin()}</span>
+                  {/if}
+                  {#if statusOf(member)}
+                    <span>{statusOf(member)}</span>
+                  {/if}
+                </span>
               </span>
-            </div>
-            {#if member.userId !== view.userId && confirming !== member.userId}
-              <button
-                type='button'
-                class='secondary'
-                data-testid='reinvite'
-                disabled={phase !== 'ready' || !view.passphrase}
-                onclick={() => askAgain(member.userId)}
-              >{m.member_reinvite()}</button>
-            {/if}
-            {#if confirming === member.userId}
-              <div class='confirm' data-testid='reinvite-confirm'>
-                <p>
-                  {member.status === 'active'
-                    ? m.reinvite_active_warning({
-                      name: nameOf(member),
-                    })
-                    : m.reinvite_pending_warning({
-                      name: nameOf(member),
-                    })}
-                </p>
-                <button type='button' data-testid='reinvite-yes' disabled={phase !== 'ready'} onclick={() => invite({ userId: member.userId }, nameOf(member))}>{m.reinvite_confirm()}</button>
-                <button type='button' class='secondary' data-testid='reinvite-no' onclick={() => confirming = undefined}>{m.cancel()}</button>
-              </div>
-            {/if}
+              <span class='more' aria-hidden='true'>›</span>
+            </button>
           </li>
         {/each}
       </ul>
@@ -333,6 +362,17 @@
           <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
           <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
         </form>
+      {/if}
+    </section>
+
+    <section>
+      <h2>{m.joining_title()}</h2>
+      {#if view.joiningPaused}
+        <p class='value' data-testid='joining-state'>{m.joining_paused_body()}</p>
+        <button type='button' data-testid='resume-joining' disabled={phase !== 'ready'} onclick={() => update(() => setJoining(roomId, false))}>{m.joining_resume()}</button>
+      {:else}
+        <p data-testid='joining-state'>{m.joining_open_body()}</p>
+        <button type='button' class='secondary' data-testid='pause-joining' disabled={phase !== 'ready'} onclick={() => update(() => setJoining(roomId, true))}>{m.joining_pause()}</button>
       {/if}
     </section>
   {/if}
@@ -413,13 +453,26 @@
   }
 
   li {
+    border-top: 1px solid var(--color-border);
+  }
+
+  .row {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
+    gap: 1rem;
     align-items: center;
     justify-content: space-between;
     padding: 0.75rem 0;
-    border-top: 1px solid var(--color-border);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--color-text);
+    font-weight: 400;
+    text-align: start;
+  }
+
+  .more {
+    color: var(--color-text-muted);
+    font-size: 1.25rem;
   }
 
   .who {
@@ -439,12 +492,5 @@
     gap: 0 0.75rem;
     color: var(--color-text-muted);
     font-size: 0.875rem;
-  }
-
-  .confirm {
-    display: grid;
-    gap: 0.75rem;
-    justify-items: start;
-    width: 100%;
   }
 </style>

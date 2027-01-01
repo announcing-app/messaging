@@ -1,7 +1,7 @@
 import type { Request } from '@playwright/test'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { expect, test } from './support/fixtures.ts'
-import { answerPassphrase, horizontalOverflow, inviteMember, join, openAdmin, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
+import { answerPassphrase, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
 import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -210,11 +210,14 @@ test.describe('what an admin action does', () => {
     await join(guest, first, PASSPHRASE)
 
     const member = admin.page.getByTestId('member').filter({ hasText: 'Hanako' })
-    await member.getByTestId('reinvite').click()
-    await expect(member.getByTestId('reinvite-confirm')).toContainText('Every passkey and signed-in device of Hanako stops working')
+    await openMember(admin.page, 'Hanako')
+    await expect(admin.page.getByTestId('member-state')).toContainText('They are in the room')
+    await admin.page.getByTestId('reinvite').click()
+    await expect(admin.page.getByTestId('reinvite-confirm')).toContainText('Every passkey and signed-in device of Hanako stops working')
     expect(await horizontalOverflow(admin.page)).toBe(0)
-    await member.getByTestId('reinvite-no').click()
-    await expect(member.getByTestId('reinvite-confirm')).toHaveCount(0)
+    await admin.page.getByTestId('reinvite-no').click()
+    await expect(admin.page.getByTestId('reinvite-confirm')).toHaveCount(0)
+    await admin.page.getByTestId('member-back').click()
     await guest.page.reload()
     await expect(guest.page.getByTestId('home')).toBeVisible()
 
@@ -227,6 +230,8 @@ test.describe('what an admin action does', () => {
     await expect(guest.page.getByTestId('enter')).toBeVisible()
     await guest.page.getByTestId('enter-room').click()
     await expect(guest.page.getByTestId('notice')).toContainText('not valid for this room')
+    expect(guest.authenticator.signals).toHaveLength(1)
+    expect(guest.authenticator.credentials()).toEqual([])
 
     const old = await device()
     await old.page.goto(first)
@@ -245,10 +250,11 @@ test.describe('what an admin action does', () => {
     const admin = await device()
     await openRoomWithPassphrase(admin, 'Lost link', PASSPHRASE)
     const first = await inviteMember(admin.page, 'Taro')
-    const member = admin.page.getByTestId('member').filter({ hasText: 'Taro' })
-    await member.getByTestId('reinvite').click()
-    await expect(member.getByTestId('reinvite-confirm')).toContainText('The link made earlier for Taro stops working')
-    await member.getByTestId('reinvite-yes').click()
+    await openMember(admin.page, 'Taro')
+    await expect(admin.page.getByTestId('member-state')).toContainText('Wrong passphrases so far: 0')
+    await admin.page.getByTestId('reinvite').click()
+    await expect(admin.page.getByTestId('reinvite-confirm')).toContainText('The link made earlier for Taro stops working')
+    await admin.page.getByTestId('reinvite-yes').click()
     const second = (await admin.page.getByTestId('invite-link').textContent())!
 
     const guest = await device()

@@ -19,7 +19,7 @@
     onDone: (session: RoomSession) => void
   } = $props()
 
-  type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable'
+  type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable' | 'paused'
 
   const available = passkeysAvailable()
   let phase = $state<Phase>('loading')
@@ -40,6 +40,11 @@
     if (error instanceof ApiError && error.code === 'invite_unavailable') {
       forget()
       phase = 'unavailable'
+      return
+    }
+    if (error instanceof ApiError && error.code === 'joining_paused') {
+      forget()
+      phase = 'paused'
       return
     }
     if (error instanceof ApiError && error.code === 'wrong_passphrase') {
@@ -152,8 +157,10 @@
       roomName = peeked.roomName
       phase = 'passphrase'
     }
-    catch {
-      phase = 'unavailable'
+    catch (error) {
+      phase = error instanceof ApiError && error.code === 'joining_paused'
+        ? 'paused'
+        : 'unavailable'
     }
   })
 
@@ -165,6 +172,8 @@
     <p>{m.loading()}</p>
   {:else if phase === 'unavailable'}
     <Notice>{m.join_unavailable()}</Notice>
+  {:else if phase === 'paused'}
+    <Notice>{m.join_paused()}</Notice>
   {:else}
     <header>
       <p class='lead'>{m.join_invited()}</p>
