@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
-import type { ChatMessage, ClientFrame, CloseReason, ServerFrame } from '../../shared/chat.ts'
+import type { ChatMessage, ClientFrame, CloseReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
@@ -11,7 +11,7 @@ import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
-import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
+import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
 import { migrate } from './schema.ts'
 
 const MINUTE = 60 * 1000
@@ -88,6 +88,11 @@ interface PassRow extends Record<string, SqlStorageValue> {
 interface SocketState {
   userId: string
   passId: number
+}
+
+interface Notice {
+  kind: SystemKind
+  target: string
 }
 
 interface InviteRow extends Record<string, SqlStorageValue> {
@@ -322,9 +327,19 @@ export class Room extends DurableObject<Env> {
     })
   }
 
-  #settled<T>(result: Result<T>): Result<T> {
-    if (result.ok)
-      this.#membershipChanged()
+  #settled<T>(result: Result<T>, notice?: (value: T) => Notice | undefined): Result<T> {
+    if (!result.ok)
+      return result
+    const note = notice?.(result.value)
+    const message = note && insertSystemMessage(this.#sql, {
+      id: randomToken(16),
+      kind: note.kind,
+      target: note.target,
+      now: Date.now(),
+    })
+    this.#membershipChanged()
+    if (message)
+      this.#broadcast({ t: 'message', message })
     return result
   }
 
@@ -615,7 +630,10 @@ export class Room extends DurableObject<Env> {
   }
 
   async adminState(passToken: string | undefined): Promise<Result<AdminState>> {
-    return await this.#asAdmin(passToken, () => {}, false)
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    return this.#adminTransaction(hash, () => {})
   }
 
   async setPassphrase(input: { passToken: string | undefined, passphrase: string }): Promise<Result<AdminState>> {
@@ -700,20 +718,29 @@ export class Room extends DurableObject<Env> {
       if (input.userId === admin.user_id)
         return 'forbidden'
       this.#suspend(input.userId)
-    })
+    }, () => ({ kind: 'suspended', target: input.userId }))
   }
 
   async setRole(input: { passToken: string | undefined, userId: string, admin: boolean }): Promise<Result<AdminState>> {
+    let changed = false
     return await this.#asAdmin(input.passToken, () => {
       const target = this.#member(input.userId)
       if (!target || (input.admin && target.status !== 'active'))
         return 'bad_request'
       if (!input.admin && target.admin === 1 && target.status === 'active' && this.#activeAdmins() <= 1)
         return 'last_admin'
+      changed = target.status === 'active' && (target.admin === 1) !== input.admin
       this.#sql.exec('UPDATE users SET admin = ? WHERE id = ?', input.admin
         ? 1
         : 0, input.userId)
-    })
+    }, () => changed
+      ? {
+          kind: input.admin
+            ? 'admin_added'
+            : 'admin_removed',
+          target: input.userId,
+        }
+      : undefined)
   }
 
   async revokeInvite(input: { passToken: string | undefined, userId: string }): Promise<Result<AdminState>> {
@@ -784,7 +811,7 @@ export class Room extends DurableObject<Env> {
       if (!pass)
         return fail('not_entered')
       const message = findMessage(this.#sql, input.id)
-      if (!message)
+      if (!message || message.kind !== 'text')
         return fail('bad_request')
       if (message.deleted)
         return ok(null)
@@ -809,15 +836,18 @@ export class Room extends DurableObject<Env> {
     const hash = passToken
       ? await hashToken(passToken)
       : undefined
-    return this.#settled(this.ctx.storage.transactionSync(() => {
+    const result = this.#settled(this.ctx.storage.transactionSync((): Result<string> => {
       const member = this.#recentlyAuthenticated(hash, Date.now())
       if (!member.ok)
         return member
       if (member.value.admin === 1 && this.#activeAdmins() <= 1)
         return fail('last_admin')
       this.#suspend(member.value.user_id)
-      return ok(null)
-    }))
+      return ok(member.value.user_id)
+    }), target => ({ kind: 'left', target }))
+    return result.ok
+      ? ok(null)
+      : result
   }
 
   async invitePeek(inviteId: string): Promise<Result<{ roomName: string }>> {
@@ -902,7 +932,7 @@ export class Room extends DurableObject<Env> {
         session: this.#sessionOf(room, userId, user.admin === 1),
         passToken,
       })
-    }))
+    }), entered => ({ kind: 'joined', target: entered.session.userId }))
   }
 
   #room(): RoomRow | undefined {
@@ -961,14 +991,11 @@ export class Room extends DurableObject<Env> {
       : fail('auth_required')
   }
 
-  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void, changes = true): Promise<Result<AdminState>> {
+  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void, notice?: () => Notice | undefined): Promise<Result<AdminState>> {
     const hash = passToken
       ? await hashToken(passToken)
       : undefined
-    const result = this.#adminTransaction(hash, action)
-    return changes
-      ? this.#settled(result)
-      : result
+    return this.#settled(this.#adminTransaction(hash, action), notice)
   }
 
   #adminTransaction(hash: string | undefined, action: (admin: PassRow, now: number) => RoomError | void): Result<AdminState> {

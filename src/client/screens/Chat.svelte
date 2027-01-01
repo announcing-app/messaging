@@ -1,6 +1,6 @@
 <script lang='ts'>
   import type { AuthOptionsResponse, DeleteMessageRequest, RoomSession } from '../../shared/api.ts'
-  import type { ChatMember, ChatMessage, ServerFrame } from '../../shared/chat.ts'
+  import type { ChatMember, ChatMessage, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { Prepared } from '../lib/entry.ts'
   import type { ChatConnection, ConnectionState } from '../lib/socket.ts'
   import type { Timeline } from '../lib/timeline.ts'
@@ -40,6 +40,7 @@
   type Row =
     | { kind: 'day', key: string, label: string }
     | { kind: 'unread', key: string }
+    | { kind: 'system', key: string, text: string }
     | {
       kind: 'message'
       key: string
@@ -57,6 +58,14 @@
     id: string
     phase: 'ask' | 'working' | 'passkey'
     notice?: string
+  }
+
+  const SYSTEM_TEXT: Record<SystemKind, (input: { name: string }) => string> = {
+    joined: m.chat_system_joined,
+    left: m.chat_system_left,
+    suspended: m.chat_system_suspended,
+    admin_added: m.chat_system_admin_added,
+    admin_removed: m.chat_system_admin_removed,
   }
 
   const BOTTOM_SLACK = 40
@@ -110,7 +119,17 @@
     let previous: string | null | undefined
     let marked = unreadFrom === undefined
 
-    function add(entry: { id: string, seq?: number, sender: string | null, at: number, text: string | undefined, state: 'sent' | 'sending' | 'failed', deleted?: 'sender' | 'admin' | null }) {
+    function add(entry: {
+      id: string
+      seq?: number
+      sender: string | null
+      at: number
+      text: string | undefined
+      state: 'sent' | 'sending' | 'failed'
+      deleted?: 'sender' | 'admin' | null
+      kind?: MessageKind
+      target?: string | null
+    }) {
       const mine = entry.sender === session.userId
       if (!marked && entry.seq !== undefined && entry.seq > unreadFrom! && !mine) {
         marked = true
@@ -127,6 +146,20 @@
           key: `day ${dayKey}`,
           label: dayFormat.format(date),
         })
+      }
+      if (entry.kind !== undefined && entry.kind !== 'text') {
+        const text = Object.hasOwn(SYSTEM_TEXT, entry.kind)
+          ? SYSTEM_TEXT[entry.kind]
+          : undefined
+        previous = undefined
+        if (text) {
+          result.push({
+            kind: 'system',
+            key: entry.id,
+            text: text({ name: (entry.target && names.get(entry.target)) || m.chat_a_member() }),
+          })
+        }
+        return
       }
       const member = entry.sender === null
         ? undefined
@@ -157,6 +190,8 @@
         text: texts.get(message.id)?.text,
         state: 'sent',
         deleted: message.deleted,
+        kind: message.kind,
+        target: message.target,
       })
     }
     const stored = timeline.messages
@@ -179,7 +214,7 @@
     if (!roomKey)
       return
     await Promise.all(messages.map(async (message) => {
-      if (texts.get(message.id)?.rev === message.rev)
+      if (message.kind !== 'text' || texts.get(message.id)?.rev === message.rev)
         return
       let text: string | undefined
       if (message.body !== null && message.sender !== null) {
@@ -522,6 +557,8 @@
               <li class='mark' data-testid='day'><span>{row.label}</span></li>
             {:else if row.kind === 'unread'}
               <li class='mark unread' data-unread data-testid='unread-mark'><span>{m.chat_unread()}</span></li>
+            {:else if row.kind === 'system'}
+              <li class='system' data-testid='system-message'>{row.text}</li>
             {:else}
               <li class={[
                 'message',
@@ -755,6 +792,14 @@
   .mark.unread::before,
   .mark.unread::after {
     background: var(--color-accent);
+  }
+
+  .system {
+    margin: 0.5rem 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
 
   .message {

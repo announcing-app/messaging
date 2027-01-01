@@ -1,5 +1,5 @@
 import type { MemberStatus } from '../../shared/api.ts'
-import type { ChatMember, ChatMessage, MessageKind } from '../../shared/chat.ts'
+import type { ChatMember, ChatMessage, MessageKind, SystemKind } from '../../shared/chat.ts'
 import { HISTORY_PAGE_SIZE, SYNC_LIMIT } from '../../shared/chat.ts'
 
 interface MessageRow extends Record<string, SqlStorageValue> {
@@ -8,12 +8,13 @@ interface MessageRow extends Record<string, SqlStorageValue> {
   sender: string | null
   kind: string
   body: string
+  target: string | null
   sent_at: number
   rev: number
   deleted_by: string | null
 }
 
-const COLUMNS = 'seq, id, sender, kind, body, sent_at, rev, deleted_by'
+const COLUMNS = 'seq, id, sender, kind, body, target, sent_at, rev, deleted_by'
 
 function toMessage(row: MessageRow): ChatMessage {
   const deleted = row.deleted_by === 'sender' || row.deleted_by === 'admin'
@@ -24,9 +25,10 @@ function toMessage(row: MessageRow): ChatMessage {
     id: row.id,
     sender: row.sender,
     kind: row.kind as MessageKind,
-    body: deleted
+    body: deleted || row.kind !== 'text'
       ? null
       : row.body,
+    target: row.target,
     sentAt: row.sent_at,
     rev: row.rev,
     deleted,
@@ -57,6 +59,18 @@ export function insertMessage(sql: SqlStorage, input: { id: string, sender: stri
     input.sender,
     input.kind,
     input.body,
+    input.now,
+    nextRev(sql),
+  ).one()
+  return toMessage(row)
+}
+
+export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: SystemKind, target: string, now: number }): ChatMessage {
+  const row = sql.exec<MessageRow>(
+    `INSERT INTO messages (id, kind, body, target, sent_at, rev) VALUES (?, ?, '', ?, ?, ?) RETURNING ${COLUMNS}`,
+    input.id,
+    input.kind,
+    input.target,
     input.now,
     nextRev(sql),
   ).one()

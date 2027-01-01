@@ -160,5 +160,11 @@
   "chat_delete_confirm": "このメッセージを削除しますか? 全員の画面から消え、元に戻せません。",
   "chat_delete_passkey": "ほかの人のメッセージを削除するには、パスキーで確認してください。",
   "chat_unsent": "送信が取り消されました。",
-  "chat_deleted_by_admin": "管理者がこのメッセージを削除しました。"
+  "chat_deleted_by_admin": "管理者がこのメッセージを削除しました。",
+  "chat_a_member": "メンバー",
+  "chat_system_joined": "{name} が入室しました。",
+  "chat_system_left": "{name} が退室しました。",
+  "chat_system_suspended": "{name} が停止されました。",
+  "chat_system_admin_added": "{name} が管理者になりました。",
+  "chat_system_admin_removed": "{name} が管理者ではなくなりました。"
 }

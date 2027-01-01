@@ -67,7 +67,7 @@ describe('room schema migrations', () => {
       sql.exec(`INSERT INTO passes (id, ${columns}) VALUES (3, 'a', 'u', 'ios/safari', 10, 20), (7, 'b', 'u', 'android/chrome', 30, 40)`)
       state.storage.kv.put('schema_version', 4)
 
-      expect(migrate(state.storage)).toBe(ROOM_MIGRATIONS.length)
+      expect(migrate(state.storage, ROOM_MIGRATIONS.slice(0, 5))).toBe(5)
       expect(sql.exec(`SELECT id, ${columns} FROM passes ORDER BY id`).toArray()).toEqual([
         {
           id: 3,
@@ -89,6 +89,7 @@ describe('room schema migrations', () => {
       sql.exec('DELETE FROM passes WHERE id = 7')
       expect(sql.exec(`INSERT INTO passes (${columns}) VALUES ('c', 'u', 'macos/safari', 50, 60) RETURNING id`).one().id).toBe(8)
       expect(sql.exec(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'passes_user'`).toArray()).toHaveLength(1)
+      state.storage.kv.put('schema_version', ROOM_MIGRATIONS.length)
     })
   })
 

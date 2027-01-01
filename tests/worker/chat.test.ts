@@ -10,6 +10,8 @@ import {
   Browser,
   connect,
   enter,
+  invite,
+  join,
   messageId,
   openRoom,
   roomOrigin,
@@ -137,12 +139,13 @@ describe('sending', () => {
     })
     const received = await b.expect('message')
     expect(received.message).toMatchObject({
-      seq: 1,
+      seq: 2,
       id: first,
       sender: ownerId,
       kind: 'text',
       body: sealedBody('x'),
-      rev: 1,
+      target: null,
+      rev: 2,
       deleted: null,
     })
     expect(Math.abs(received.message.sentAt - Date.now())).toBeLessThan(5000)
@@ -156,14 +159,14 @@ describe('sending', () => {
       body: sealedBody('y'),
     })
     expect((await a.expect('message')).message).toMatchObject({
-      seq: 2,
+      seq: 3,
       id: second,
       sender: member.userId,
-      rev: 2,
+      rev: 3,
     })
 
     await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
-      expect(state.storage.sql.exec('SELECT id, sender, body FROM messages ORDER BY seq').toArray()).toEqual([
+      expect(state.storage.sql.exec(`SELECT id, sender, body FROM messages WHERE kind = 'text' ORDER BY seq`).toArray()).toEqual([
         {
           id: first,
           sender: ownerId,
@@ -217,7 +220,7 @@ describe('sending', () => {
     expect(await b.expect('rejected')).toEqual({ t: 'rejected', id, reason: 'duplicate' })
     expect(b.pending()).toBe(0)
     await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
-      expect(state.storage.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n).toBe(1)
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM messages WHERE kind = 'text'`).one().n).toBe(1)
     })
     a.close()
     b.close()
@@ -362,14 +365,14 @@ describe('the read position', () => {
 
     const phone = await connect(member.browser, roomId)
     const laptop = await connect(member.browser, roomId)
-    expect(await phone.expect('hello')).toMatchObject({ readSeq: 0, unread: 3 })
+    expect(await phone.expect('hello')).toMatchObject({ readSeq: 0, unread: 4 })
     await laptop.expect('hello')
     phone.send({ t: 'read', seq: 2 })
     expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
     phone.send({ t: 'read', seq: 1 })
     expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
     phone.send({ t: 'read', seq: 500 })
-    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 3 })
+    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 4 })
     expect(phone.pending()).toBe(0)
 
     phone.send({
@@ -379,9 +382,9 @@ describe('the read position', () => {
     })
     await phone.expect('message')
     const again = await connect(member.browser, roomId)
-    expect(await again.expect('hello')).toMatchObject({ readSeq: 3, unread: 0 })
+    expect(await again.expect('hello')).toMatchObject({ readSeq: 4, unread: 0 })
     const own = await connect(owner, roomId)
-    expect(await own.expect('hello')).toMatchObject({ readSeq: 0, unread: 1 })
+    expect(await own.expect('hello')).toMatchObject({ readSeq: 0, unread: 2 })
     for (const socket of [a, phone, laptop, again, own])
       socket.close()
   })
@@ -409,7 +412,7 @@ describe('deleting', () => {
     const remove = (browser: Browser, id: unknown) =>
       browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/messages/delete`, { id })
     const stored = () => runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
-      state.storage.sql.exec('SELECT seq, body, rev, deleted_by FROM messages ORDER BY seq').toArray())
+      state.storage.sql.exec(`SELECT seq, body, rev, deleted_by FROM messages WHERE kind = 'text' ORDER BY seq`).toArray())
     return {
       owner,
       authenticator,
@@ -432,32 +435,32 @@ describe('deleting', () => {
     expect((await remove(member.browser, id)).status).toBe(200)
     const frame = await a.expect('message')
     expect(frame.message).toMatchObject({
-      seq: 2,
+      seq: 3,
       id,
       sender: member.userId,
       body: null,
-      rev: 3,
+      rev: 4,
       deleted: 'sender',
     })
     expect(await b.expect('message')).toEqual(frame)
     expect(await stored()).toEqual([
       {
-        seq: 1,
+        seq: 2,
         body: sealedBody('x'),
-        rev: 1,
+        rev: 2,
         deleted_by: null,
       },
       {
-        seq: 2,
+        seq: 3,
         body: '',
-        rev: 3,
+        rev: 4,
         deleted_by: 'sender',
       },
     ])
 
     expect((await remove(member.browser, id)).status).toBe(200)
     expect(a.pending()).toBe(0)
-    expect((await stored())[1]).toMatchObject({ rev: 3 })
+    expect((await stored())[1]).toMatchObject({ rev: 4 })
     a.close()
     b.close()
   })
@@ -473,6 +476,9 @@ describe('deleting', () => {
     expect((await remove(new Browser(), fromMember)).status).toBe(401)
     expect((await remove(owner, 'short')).status).toBe(400)
     expect((await remove(owner, messageId())).status).toBe(400)
+    const joined = await runInDurableObject(exports.Room.getByName(roomId), (_, state) =>
+      state.storage.sql.exec<{ id: string }>(`SELECT id FROM messages WHERE kind = 'joined'`).one().id)
+    expect((await remove(owner, joined)).status).toBe(400)
     expect((await upgrade(owner, roomId)).status).toBe(101)
     expect(a.pending()).toBe(0)
 
@@ -485,15 +491,15 @@ describe('deleting', () => {
     })
     expect(await stored()).toEqual([
       {
-        seq: 1,
+        seq: 2,
         body: sealedBody('x'),
-        rev: 1,
+        rev: 2,
         deleted_by: null,
       },
       {
-        seq: 2,
+        seq: 3,
         body: '',
-        rev: 3,
+        rev: 4,
         deleted_by: 'admin',
       },
     ])
@@ -538,25 +544,31 @@ describe('deleting', () => {
     const second = await write(a, 'y')
     await write(a, 'z')
     b.close()
-    expect((await connect(member.browser, roomId).then(socket => socket.expect('hello'))).unread).toBe(3)
+    expect((await connect(member.browser, roomId).then(socket => socket.expect('hello'))).unread).toBe(4)
 
     expect((await remove(owner, second)).status).toBe(200)
-    const back = await (await connect(member.browser, roomId, 3)).expect('hello')
-    expect(back).toMatchObject({ rev: 4, reset: false, unread: 2 })
+    const back = await (await connect(member.browser, roomId, 4)).expect('hello')
+    expect(back).toMatchObject({ rev: 5, reset: false, unread: 3 })
     expect(back.messages).toEqual([
       {
-        seq: 2,
+        seq: 3,
         id: second,
         sender: expect.any(String),
         kind: 'text',
         body: null,
+        target: null,
         sentAt: expect.any(Number),
-        rev: 4,
+        rev: 5,
         deleted: 'sender',
       },
     ])
     const fresh = await (await connect(member.browser, roomId)).expect('hello')
-    expect(fresh.messages.map(message => message.deleted)).toEqual([null, 'sender', null])
+    expect(fresh.messages.map(message => [message.kind, message.deleted])).toEqual([
+      ['joined', null],
+      ['text', null],
+      ['text', 'sender'],
+      ['text', null],
+    ])
     a.close()
   })
 })
@@ -589,6 +601,12 @@ describe('when access ends', () => {
           status: 'suspended',
         },
       ],
+    })
+    expect((await a.expect('message')).message).toMatchObject({
+      sender: null,
+      kind: 'suspended',
+      body: null,
+      target: member.userId,
     })
 
     a.send({
@@ -658,6 +676,7 @@ describe('when access ends', () => {
     const other = await addMember(owner, roomId)
     await socket.expect('members')
     await socket.expect('members')
+    await socket.expect('message')
 
     const origin = roomOrigin(roomId)
     const options = await new Browser().post<AuthOptionsResponse>(`${origin}/api/room/auth/options`)
@@ -692,8 +711,48 @@ describe('when access ends', () => {
     const member = await addMember(owner, roomId)
     expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'invited'])
     expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'active'])
+    expect((await a.expect('message')).message).toEqual({
+      seq: 1,
+      id: expect.stringMatching(/^[\w-]{22}$/),
+      sender: null,
+      kind: 'joined',
+      body: null,
+      target: member.userId,
+      sentAt: expect.any(Number),
+      rev: 1,
+      deleted: null,
+    })
     await admin(owner, roomId, 'members/role', { userId: member.userId, admin: true })
     expect((await a.expect('members')).members.map(row => row.admin)).toEqual([true, true])
+    expect((await a.expect('message')).message).toMatchObject({ seq: 2, kind: 'admin_added', target: member.userId })
+    await admin(owner, roomId, 'members/role', { userId: member.userId, admin: true })
+    expect((await a.expect('members')).members.map(row => row.admin)).toEqual([true, true])
+    await admin(owner, roomId, 'members/role', { userId: member.userId, admin: false })
+    expect((await a.expect('members')).members.map(row => row.admin)).toEqual([true, false])
+    expect((await a.expect('message')).message).toMatchObject({ seq: 3, kind: 'admin_removed', target: member.userId })
+    expect(a.pending()).toBe(0)
+    a.close()
+  })
+
+  it('tells everyone when a member leaves, and when they come back', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    expect((await a.expect('hello')).messages.map(message => message.kind)).toEqual(['joined'])
+    await b.expect('hello')
+
+    expect((await member.browser.post(`${roomOrigin(roomId)}/api/room/leave`)).status).toBe(200)
+    expect(await b.expect('closed')).toEqual({ t: 'closed', reason: 'not_entered' })
+    await a.expect('members')
+    expect((await a.expect('message')).message).toMatchObject({ kind: 'left', target: member.userId, sender: null })
+
+    const again = await invite(owner, roomId, member.userId)
+    expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'invited'])
+    expect((await join(new Browser(), new SoftAuthenticator(), roomId, again)).status).toBe(200)
+    expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'active'])
+    expect((await a.expect('message')).message).toMatchObject({ seq: 3, kind: 'joined', target: member.userId })
+    expect(a.pending()).toBe(0)
     a.close()
   })
 })

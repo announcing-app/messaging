@@ -114,12 +114,17 @@ const passIds: Migration = (sql) => {
   sql.exec('CREATE INDEX passes_user ON passes (user_id, last_used_at)')
 }
 
+const systemMessages: Migration = (sql) => {
+  sql.exec('ALTER TABLE messages ADD COLUMN target TEXT REFERENCES users (id)')
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
   joining,
   messages,
   passIds,
+  systemMessages,
 ]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {

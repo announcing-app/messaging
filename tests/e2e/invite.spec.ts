@@ -370,6 +370,6 @@ test.describe('Japanese', () => {
     await answerPassphrase(guest.page, 'やまのぼり１２３４５')
     await expect(guest.page.getByTestId('join')).toContainText('Room の管理者にもう一度招待してもらってください')
     await guest.page.getByTestId('create-passkey').click()
-    await expect(guest.page.getByTestId('home')).toContainText('まだメッセージはありません')
+    await expect(guest.page.getByTestId('system-message')).toHaveText('山田 花子 が入室しました。')
   })
 })

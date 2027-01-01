@@ -9,6 +9,7 @@ function message(seq: number, rev = seq, sender = 'a'): ChatMessage {
     sender,
     kind: 'text',
     body: `body${rev}`,
+    target: null,
     sentAt: seq,
     rev,
     deleted: null,

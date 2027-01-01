@@ -160,5 +160,11 @@
   "chat_delete_confirm": "Delete this message? It is removed for everyone and cannot be restored.",
   "chat_delete_passkey": "Confirm with your passkey to delete a message that someone else wrote.",
   "chat_unsent": "This message was unsent.",
-  "chat_deleted_by_admin": "An admin deleted this message."
+  "chat_deleted_by_admin": "An admin deleted this message.",
+  "chat_a_member": "A member",
+  "chat_system_joined": "{name} joined.",
+  "chat_system_left": "{name} left.",
+  "chat_system_suspended": "{name} was suspended.",
+  "chat_system_admin_added": "{name} became an admin.",
+  "chat_system_admin_removed": "{name} is no longer an admin."
 }

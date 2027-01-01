@@ -34,7 +34,9 @@ function stateFiles(directory: string): string[] {
 test.describe('talking', () => {
   test('two members talk, and each sees who wrote what', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Two of us')
-    await expect(admin.page.getByTestId('chat-empty')).toHaveText('No messages yet.')
+    await expect(admin.page.getByTestId('system-message')).toHaveText('Hana joined.')
+    await expect(member.page.getByTestId('system-message')).toHaveText('Hana joined.')
+    await expect(admin.page.getByTestId('chat-empty')).toHaveCount(0)
     await expect(admin.page.getByTestId('send')).toBeDisabled()
     await admin.page.getByTestId('message-input').fill('   ')
     await expect(admin.page.getByTestId('send')).toBeDisabled()
@@ -353,6 +355,7 @@ test.describe('talking', () => {
     await backToChat(admin.page)
     await expect(texts(admin.page)).toHaveText(['I was here'])
     await expect(admin.page.getByTestId('message-sender')).toHaveText('HanaSuspended')
+    await expect(admin.page.getByTestId('system-message')).toHaveText(['Hana joined.', 'Hana was suspended.'])
     await sendMessage(admin.page, 'still here')
   })
 
@@ -364,8 +367,30 @@ test.describe('talking', () => {
     await openMember(admin.page, 'Hana')
     await admin.page.getByTestId('make-admin').click()
     await expect(member.page.getByTestId('open-admin')).toBeVisible()
+    await expect(member.page.getByTestId('system-message')).toHaveText(['Hana joined.', 'Hana became an admin.'])
     await admin.page.getByTestId('remove-admin').click()
     await expect(member.page.getByTestId('open-admin')).toHaveCount(0)
+    await expect(member.page.getByTestId('system-message')).toHaveText(['Hana joined.', 'Hana became an admin.', 'Hana is no longer an admin.'])
+    expect(await horizontalOverflow(member.page)).toBe(0)
+
+    await member.page.getByTestId('open-settings').click()
+    await member.page.getByTestId('leave-room').click()
+    await member.page.getByTestId('leave-yes').click()
+    await expect(member.page.getByTestId('left')).toBeVisible()
+    await backToChat(admin.page)
+    await expect(admin.page.getByTestId('system-message')).toHaveText([
+      'Hana joined.',
+      'Hana became an admin.',
+      'Hana is no longer an admin.',
+      'Hana left.',
+    ])
+    await admin.page.reload()
+    await expect(admin.page.getByTestId('system-message')).toHaveText([
+      'Hana joined.',
+      'Hana became an admin.',
+      'Hana is no longer an admin.',
+      'Hana left.',
+    ])
   })
 })
 

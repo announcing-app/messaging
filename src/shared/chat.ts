@@ -14,7 +14,15 @@ export const SOCKET_PONG = 'pong'
 export const CLOSE_NOT_ENTERED = 4401
 export const CLOSE_REPLACED = 4409
 
-export type MessageKind = 'text'
+export const SYSTEM_KINDS = [
+  'joined',
+  'left',
+  'suspended',
+  'admin_added',
+  'admin_removed',
+] as const
+export type SystemKind = typeof SYSTEM_KINDS[number]
+export type MessageKind = 'text' | SystemKind
 
 export interface ChatMessage {
   seq: number
@@ -22,6 +30,7 @@ export interface ChatMessage {
   sender: string | null
   kind: MessageKind
   body: string | null
+  target: string | null
   sentAt: number
   rev: number
   deleted: 'sender' | 'admin' | null
