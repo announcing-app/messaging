@@ -1,0 +1,25 @@
+{
+  "env": {
+    "CF_SEND_TELEMETRY": "false",
+    "PLAYWRIGHT_BROWSERS_PATH": "0"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(pnpm gen)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm lint:*)",
+      "Bash(pnpm typecheck)",
+      "Bash(pnpm test)",
+      "Bash(pnpm test:*)",
+      "Bash(pnpm e2e)",
+      "Bash(pnpm e2e:*)",
+      "Bash(pnpm check)",
+      "Bash(pnpm build)",
+      "Bash(pnpm exec eslint:*)",
+      "Bash(pnpm exec vitest:*)",
+      "Bash(pnpm exec playwright test:*)",
+      "Bash(pnpm exec tsc:*)",
+      "Bash(pnpm exec svelte-check:*)"
+    ]
+  }
+}
