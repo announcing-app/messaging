@@ -1,12 +1,16 @@
 <script lang='ts'>
   import type { RoomSession } from '../../shared/api.ts'
-  import { onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
+  import { SvelteSet } from 'svelte/reactivity'
+  import { openPicture } from '../lib/images.ts'
   import { readInviteSecret } from '../lib/invites.ts'
   import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
+  import { Thumbnails } from '../lib/thumbnails.ts'
   import { m } from '../paraglide/messages.js'
   import Admin from './Admin.svelte'
   import Chat from './Chat.svelte'
   import Enter from './Enter.svelte'
+  import Images from './Images.svelte'
   import Join from './Join.svelte'
   import Settings from './Settings.svelte'
   import Setup from './Setup.svelte'
@@ -22,9 +26,12 @@
 
   let session = $state(untrack(() => props.session))
   let unlocked = $state<boolean>()
-  let view = $state<'home' | 'settings' | 'admin'>('home')
+  let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
   let left = $state(false)
   let memberChanges = $state(0)
+  let imageArrivals = $state(0)
+  const removedImages = new SvelteSet<string>()
+  const thumbnails = new Thumbnails(picture => openPicture(props.roomId, 'thumbnail', picture))
 
   function clearSetupLink() {
     if (setupToken)
@@ -47,6 +54,7 @@
   }
 
   function afterLeaving() {
+    thumbnails.clear()
     session = null
     unlocked = false
     view = 'home'
@@ -67,6 +75,7 @@
     if (!session)
       return
     await clearMasterKey().catch(() => {})
+    thumbnails.clear()
     session = null
     unlocked = false
     view = 'home'
@@ -84,6 +93,8 @@
     if (session && unlocked)
       clearSetupLink()
   })
+
+  onDestroy(() => thumbnails.clear())
 </script>
 
 <svelte:window onhashchange={followLink} />
@@ -94,16 +105,22 @@
   {#if view === 'settings'}
     <Settings roomId={props.roomId} userId={session.userId} onBack={() => view = 'home'} onLeft={afterLeaving} />
   {:else if view === 'admin' && session.admin}
-    <Admin roomId={props.roomId} changes={memberChanges} onBack={() => view = 'home'} onRoleLost={withoutRole} />
+    <Admin roomId={props.roomId} changes={memberChanges} onBack={() => view = 'home'} onRoleLost={withoutRole} onImages={() => view = 'images'} />
+  {:else if view === 'images'}
+    <Images roomId={props.roomId} {session} {thumbnails} removed={removedImages} arrivals={imageArrivals} onBack={() => view = 'home'} />
   {/if}
   <Chat
     roomId={props.roomId}
     {session}
-    hidden={view === 'settings' || (view === 'admin' && session.admin)}
+    {thumbnails}
+    hidden={view === 'settings' || view === 'images' || (view === 'admin' && session.admin)}
     onSettings={() => view = 'settings'}
+    onImages={() => view = 'images'}
     onAdmin={() => view = 'admin'}
     onRole={showRole}
     onMembers={() => memberChanges++}
+    onImageArrived={() => imageArrivals++}
+    onImageRemoved={id => removedImages.add(id)}
     onEnded={ended}
   />
 {:else if left}

@@ -1,21 +1,28 @@
 <script lang='ts'>
-  import type { AuthOptionsResponse, DeleteMessageRequest, RoomSession } from '../../shared/api.ts'
+  import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
   import type { ChatMember, ChatMessage, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
+  import type { ImageInfo } from '../crypto/image.ts'
   import type { Prepared } from '../lib/entry.ts'
+  import type { Picture, SealedImage } from '../lib/images.ts'
   import type { ChatConnection, ConnectionState } from '../lib/socket.ts'
+  import type { Thumbnails } from '../lib/thumbnails.ts'
   import type { Timeline } from '../lib/timeline.ts'
   import { onMount, tick, untrack } from 'svelte'
   import { SvelteMap } from 'svelte/reactivity'
   import { randomToken } from '../../shared/base64url.ts'
-  import { MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
+  import { isContent, MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
+  import { openImageInfo } from '../crypto/image.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { openDisplayName, openIcon } from '../crypto/profile.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
   import { unsealText } from '../crypto/sealed.ts'
-  import { errorCode, post as postJson } from '../lib/api.ts'
+  import { ApiError, errorCode } from '../lib/api.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
+  import { imageLabel } from '../lib/format.ts'
+  import { prepareImage, sealPrepared, sendImage } from '../lib/images.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
   import { linkify } from '../lib/linkify.ts'
+  import { deleteMessages } from '../lib/messages.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { fetchIcon, iconUrl } from '../lib/profile.ts'
   import { openConnection } from '../lib/socket.ts'
@@ -23,24 +30,52 @@
   import { m } from '../paraglide/messages.js'
   import { getLocale } from '../paraglide/runtime.js'
   import Avatar from './Avatar.svelte'
+  import Thumbnail from './Thumbnail.svelte'
+  import Viewer from './Viewer.svelte'
 
-  const { roomId, session, hidden, onSettings, onAdmin, onRole, onMembers, onEnded }: {
+  const { roomId, session, thumbnails, hidden, onSettings, onImages, onAdmin, onRole, onMembers, onImageArrived, onImageRemoved, onEnded }: {
     roomId: string
     session: RoomSession
+    thumbnails: Thumbnails
     hidden: boolean
     onSettings: () => void
+    onImages: () => void
     onAdmin: () => void
     onRole: (admin: boolean) => void
     onMembers: () => void
+    onImageArrived: () => void
+    onImageRemoved: (id: string) => void
     onEnded: () => void
   } = $props()
 
-  interface Outgoing {
+  type Problem = 'refused' | 'offline' | 'storage_full' | 'unusable'
+
+  interface OutgoingText {
+    kind: 'text'
     id: string
+    at: number
     body: string
     text: string
+    problem?: Problem
+  }
+
+  interface OutgoingImage {
+    kind: 'image'
+    id: string
     at: number
-    failed: boolean
+    file: File
+    info?: ImageInfo
+    sealed?: SealedImage
+    stored?: boolean
+    problem?: Problem
+  }
+
+  type Outgoing = OutgoingText | OutgoingImage
+
+  interface RowImage {
+    picture: Picture | undefined
+    ratio: number
+    label: string
   }
 
   type Row =
@@ -57,8 +92,10 @@
       icon: string | undefined
       suspended: boolean
       text: string | undefined
+      image: RowImage | undefined
       time: string
       state: 'sent' | 'sending' | 'failed'
+      problem: Problem | undefined
       deleted: 'sender' | 'admin' | null
       canReact: boolean
       canDelete: boolean
@@ -95,6 +132,13 @@
     admin_removed: m.chat_system_admin_removed,
   }
 
+  const PROBLEM_TEXT: Record<Problem, () => string> = {
+    refused: m.chat_failed,
+    offline: m.chat_failed,
+    storage_full: m.chat_storage_full,
+    unusable: m.chat_image_unusable,
+  }
+
   const BOTTOM_SLACK = 40
   const OLDER_TRIGGER = 300
   const INPUT_MAX_HEIGHT = 160
@@ -111,6 +155,7 @@
 
   const pageTitle = document.title
   const texts = new SvelteMap<string, { rev: number, text: string | undefined }>()
+  const infos = new SvelteMap<string, ImageInfo | undefined>()
   const names = new SvelteMap<string, string>()
   const icons = new SvelteMap<string, { version: number, url: string }>()
   let loadingIcons = Promise.resolve()
@@ -119,10 +164,12 @@
   let connection: ChatConnection | undefined
   let queue = Promise.resolve()
   let sealing = Promise.resolve()
+  let uploading = Promise.resolve()
 
   let root = $state<HTMLElement>()
   let list = $state<HTMLElement>()
   let input = $state<HTMLTextAreaElement>()
+  let picker = $state<HTMLInputElement>()
   let timeline = $state.raw<Timeline>()
   let members = $state.raw<ChatMember[]>([])
   let outgoing = $state.raw<Outgoing[]>([])
@@ -135,6 +182,8 @@
   let loadingOlder = $state(false)
   let visible = $state(document.visibilityState === 'visible')
   let menu = $state<Menu>()
+  let notice = $state<string>()
+  let viewed = $state.raw<{ picture: Picture, label: string }>()
   let entry: Prepared<AuthOptionsResponse> | undefined
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
@@ -157,6 +206,16 @@
     return groups
   }
 
+  function rowImage(id: string, sender: string, at: number, info: ImageInfo | undefined): RowImage {
+    return {
+      picture: info && { id, sender, type: info.type },
+      ratio: info
+        ? Math.min(2, Math.max(0.5, info.width / info.height))
+        : 1,
+      label: imageLabel(at),
+    }
+  }
+
   const rows = $derived.by(() => {
     const result: Row[] = []
     if (!timeline)
@@ -171,7 +230,9 @@
       seq?: number
       sender: string | null
       at: number
-      text: string | undefined
+      text?: string
+      image?: RowImage
+      problem?: Problem
       state: 'sent' | 'sending' | 'failed'
       deleted?: 'sender' | 'admin' | null
       kind?: MessageKind
@@ -195,7 +256,7 @@
           label: dayFormat.format(date),
         })
       }
-      if (entry.kind !== undefined && entry.kind !== 'text') {
+      if (entry.kind !== undefined && !isContent(entry.kind)) {
         const text = Object.hasOwn(SYSTEM_TEXT, entry.kind)
           ? SYSTEM_TEXT[entry.kind]
           : undefined
@@ -228,8 +289,10 @@
           : icons.get(entry.sender)?.url,
         suspended: member?.status === 'suspended',
         text: entry.text,
+        image: entry.image,
         time: timeFormat.format(date),
         state: entry.state,
+        problem: entry.problem,
         deleted: entry.deleted ?? null,
         canReact: entry.state === 'sent' && !entry.deleted,
         canDelete: entry.state === 'sent' && !entry.deleted && (mine || session.admin),
@@ -240,12 +303,16 @@
     }
 
     for (const message of timeline.messages) {
+      const info = infos.get(message.id)
       add({
         id: message.id,
         seq: message.seq,
         sender: message.sender,
         at: message.sentAt,
         text: texts.get(message.id)?.text,
+        image: info && message.sender !== null
+          ? rowImage(message.id, message.sender, message.sentAt, info)
+          : undefined,
         state: 'sent',
         deleted: message.deleted,
         kind: message.kind,
@@ -259,8 +326,14 @@
         id: item.id,
         sender: session.userId,
         at: item.at,
-        text: item.text,
-        state: item.failed
+        text: item.kind === 'text'
+          ? item.text
+          : undefined,
+        image: item.kind === 'image'
+          ? rowImage(item.id, session.userId, item.at, item.info)
+          : undefined,
+        problem: item.problem,
+        state: item.problem
           ? 'failed'
           : 'sending',
       })
@@ -273,7 +346,7 @@
     if (!roomKey)
       return
     await Promise.all(messages.map(async (message) => {
-      if (message.kind !== 'text')
+      if (!isContent(message.kind))
         return
       await Promise.all(message.reactions.map(async (reaction) => {
         if (emojis.has(reaction.body))
@@ -285,6 +358,10 @@
         catch {}
         emojis.set(reaction.body, emoji)
       }))
+      if (message.kind === 'image') {
+        await revealImage(roomKey, message)
+        return
+      }
       if (texts.has(message.id) && message.body !== null)
         return
       let text: string | undefined
@@ -296,6 +373,25 @@
       }
       texts.set(message.id, { rev: message.rev, text })
     }))
+  }
+
+  async function revealImage(roomKey: CryptoKey, { id, sender, body }: ChatMessage) {
+    if (body === null || sender === null) {
+      infos.delete(id)
+      thumbnails.forget(id)
+      if (viewed?.picture.id === id)
+        viewed = undefined
+      onImageRemoved(id)
+      return
+    }
+    if (infos.has(id))
+      return
+    let info: ImageInfo | undefined
+    try {
+      info = await openImageInfo(roomKey, { roomId, sender, id }, body)
+    }
+    catch {}
+    infos.set(id, info)
   }
 
   async function revealNames(current: ChatMember[]) {
@@ -400,11 +496,16 @@
           : undefined
       }
       const stored = new Set(timeline.messages.map(message => message.id))
-      outgoing = outgoing.filter(item => !stored.has(item.id))
+      outgoing = outgoing.filter(item => !stored.has(item.id) && !(item.kind === 'image' && item.stored))
       for (const item of outgoing) {
-        if (!item.failed)
+        if (item.kind === 'text' && !item.problem)
           connection?.send({ t: 'send', id: item.id, body: item.body })
+        else if (item.problem === 'offline')
+          retry(item.id)
       }
+      thumbnails.retry()
+      if (frame.reset || frame.messages.some(message => message.kind === 'image'))
+        onImageArrived()
       showRole(frame.members)
       await tick()
       const marker = fresh
@@ -427,6 +528,8 @@
       const stick = atBottom || outgoing.some(item => item.id === message.id)
       timeline = applyMessage(timeline, message)
       outgoing = outgoing.filter(item => item.id !== message.id)
+      if (isNew && message.kind === 'image')
+        onImageArrived()
       if (isNew && !mine)
         unread++
       else if (!isNew && !mine && message.deleted && message.seq > readSeq && unread > 0)
@@ -460,9 +563,17 @@
       onMembers()
     }
     else if (frame.t === 'rejected') {
-      outgoing = outgoing.map(item => item.id === frame.id
-        ? { ...item, failed: true }
-        : item)
+      const full = frame.reason === 'storage_full'
+      if (outgoing.some(item => item.id === frame.id)) {
+        change(frame.id, {
+          problem: full
+            ? 'storage_full'
+            : 'refused',
+        })
+      }
+      else if (full) {
+        notice = m.chat_storage_full()
+      }
     }
   }
 
@@ -475,17 +586,26 @@
       toBottom()
   }
 
+  function change(id: string, update: Partial<Omit<OutgoingImage, 'kind' | 'id'>>) {
+    outgoing = outgoing.map(item => item.id === id
+      ? {
+        ...item,
+        ...update,
+      }
+      : item)
+  }
+
   async function post(roomKey: CryptoKey, text: string) {
     const id = randomToken(16)
     const body = await sealMessage(roomKey, { roomId, sender: session.userId, id }, { text })
     outgoing = [
       ...outgoing,
       {
+        kind: 'text',
         id,
+        at: Date.now(),
         body,
         text,
-        at: Date.now(),
-        failed: false,
       },
     ]
     connection?.send({ t: 'send', id, body })
@@ -500,6 +620,7 @@
     if (!text || !roomKey)
       return
     draft = ''
+    notice = undefined
     sealing = sealing.then(() => post(roomKey, text)).catch((error: unknown) => console.error(error))
     input?.focus()
     void tick().then(resize)
@@ -510,8 +631,90 @@
       submit()
   }
 
+  async function prepareUpload(roomKey: CryptoKey, item: OutgoingImage): Promise<SealedImage> {
+    const prepared = await prepareImage(item.file)
+    thumbnails.put(item.id, prepared.thumbnail)
+    change(item.id, { info: prepared.info })
+    void tick().then(() => {
+      if (atBottom)
+        toBottom()
+    })
+    const sealed = await sealPrepared(roomKey, { roomId, sender: session.userId, id: item.id }, prepared)
+    change(item.id, { sealed })
+    return sealed
+  }
+
+  async function upload(id: string) {
+    const item = outgoing.find(item => item.id === id)
+    const roomKey = key
+    if (item?.kind !== 'image' || !roomKey)
+      return
+    let sealed = item.sealed
+    try {
+      sealed ??= await prepareUpload(roomKey, item)
+    }
+    catch {
+      change(id, { problem: 'unusable' })
+      return
+    }
+    try {
+      await sendImage(id, sealed)
+      change(id, { stored: true })
+    }
+    catch (error) {
+      const refused = error instanceof ApiError && error.status < 500
+      change(id, {
+        problem: errorCode(error) === 'storage_full'
+          ? 'storage_full'
+          : refused
+          ? 'refused'
+          : 'offline',
+      })
+    }
+  }
+
+  function enqueue(id: string) {
+    uploading = uploading.then(() => upload(id)).catch((error: unknown) => console.error(error))
+  }
+
+  function chooseImages() {
+    const files = [
+      ...picker?.files ?? [],
+    ]
+    if (picker)
+      picker.value = ''
+    if (files.length === 0 || !key)
+      return
+    notice = undefined
+    const added = files.map((file): OutgoingImage => ({
+      kind: 'image',
+      id: randomToken(16),
+      at: Date.now(),
+      file,
+    }))
+    outgoing = [
+      ...outgoing,
+      ...added,
+    ]
+    for (const { id } of added)
+      enqueue(id)
+    void tick().then(toBottom)
+  }
+
+  function retry(id: string) {
+    const item = outgoing.find(item => item.id === id)
+    if (!item)
+      return
+    change(id, { problem: undefined })
+    if (item.kind === 'image')
+      enqueue(id)
+    else
+      connection?.send({ t: 'send', id, body: item.body })
+  }
+
   async function react(id: string, emoji: string, mine: boolean) {
     menu = undefined
+    notice = undefined
     const roomKey = key
     if (!roomKey)
       return
@@ -524,8 +727,7 @@
   async function remove(id: string) {
     menu = { id, phase: 'working' }
     try {
-      const body: DeleteMessageRequest = { id }
-      await postJson('/api/room/messages/delete', body)
+      await deleteMessages([id])
       menu = undefined
     }
     catch (error) {
@@ -578,7 +780,13 @@
     }
   }
 
+  function view(image: RowImage | undefined) {
+    if (image?.picture)
+      viewed = { picture: image.picture, label: image.label }
+  }
+
   function discard(id: string) {
+    thumbnails.forget(id)
     outgoing = outgoing.filter(item => item.id !== id)
   }
 
@@ -655,6 +863,13 @@
 ]} inert={hidden} data-testid='home' data-link={link} bind:this={root}>
   <header>
     <h1 data-testid='room-name'>{session.roomName}</h1>
+    <button type='button' class='secondary icon' aria-label={m.images_title()} data-testid='open-images' onclick={onImages}>
+      <svg viewBox='0 0 24 24' aria-hidden='true'>
+        <rect x='3' y='5' width='18' height='14' rx='2' />
+        <circle cx='8.5' cy='10' r='1.5' />
+        <path d='m4 17 5-4 3 2.5 4-4.5 4 4' />
+      </svg>
+    </button>
     {#if session.admin}
       <button type='button' class='secondary' data-testid='open-admin' onclick={onAdmin}>{m.chat_manage()}</button>
     {/if}
@@ -673,7 +888,7 @@
   {/if}
 
   <div class='body'>
-    <div class='list' role='log' aria-label={m.chat_log()} data-testid='messages' bind:this={list} onscroll={settle}>
+    <div class='list' role='log' aria-label={m.chat_log()} data-testid='messages' data-scroller bind:this={list} onscroll={settle}>
       {#if !timeline}
         <p class='note' data-testid='chat-loading'>{m.loading()}</p>
       {:else if rows.length === 0}
@@ -708,6 +923,20 @@
                         ? m.chat_deleted_by_admin()
                         : m.chat_unsent()}
                     </p>
+                  {:else if row.image}
+                    <button
+                      type='button'
+                      class='image'
+                      style:--ratio={row.image.ratio}
+                      aria-label={row.image.label}
+                      disabled={!row.image.picture}
+                      data-testid='message-image'
+                      onclick={() => view(row.image)}
+                    >
+                      {#if row.image.picture}
+                        <Thumbnail {thumbnails} picture={row.image.picture} />
+                      {/if}
+                    </button>
                   {:else if row.text === undefined}
                     <p class='bubble unreadable' data-testid='message-text'>{m.chat_unreadable()}</p>
                   {:else}
@@ -796,9 +1025,12 @@
                     </div>
                   </div>
                 {/if}
-                {#if row.state === 'failed'}
-                  <p class='failed' role='alert'>
-                    {m.chat_failed()}
+                {#if row.problem}
+                  <p class='failed' role='alert' data-testid='message-problem'>
+                    <span>{PROBLEM_TEXT[row.problem]()}</span>
+                    {#if row.problem === 'offline' || row.problem === 'storage_full'}
+                      <button type='button' class='secondary' data-testid='retry' onclick={() => retry(row.key)}>{m.chat_retry()}</button>
+                    {/if}
                     <button type='button' class='secondary' data-testid='discard' onclick={() => discard(row.key)}>{m.chat_discard()}</button>
                   </p>
                 {/if}
@@ -821,6 +1053,15 @@
   </div>
 
   <form class='composer' onsubmit={submit}>
+    {#if notice}
+      <p class='notice' role='alert' data-testid='chat-notice'>{notice}</p>
+    {/if}
+    <input type='file' accept='image/*' multiple hidden bind:this={picker} data-testid='image-input' onchange={chooseImages} />
+    <button type='button' class='secondary icon' aria-label={m.chat_send_images()} disabled={!timeline} data-testid='choose-images' onclick={() => picker?.click()}>
+      <svg viewBox='0 0 24 24' aria-hidden='true'>
+        <path d='M12 5v14M5 12h14' />
+      </svg>
+    </button>
     <div class='field'>
       <textarea
         rows='1'
@@ -846,6 +1087,10 @@
     <button type='submit' data-testid='send' disabled={!sendable}>{m.chat_send()}</button>
   </form>
 </div>
+
+{#if viewed}
+  <Viewer {roomId} {thumbnails} picture={viewed.picture} label={viewed.label} onClose={() => viewed = undefined} />
+{/if}
 
 <style>
   .chat {
@@ -891,6 +1136,24 @@
     min-height: 2.5rem;
     padding: 0.25rem 0.75rem;
     font-size: 0.875rem;
+  }
+
+  button.icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.75rem;
+    padding: 0;
+  }
+
+  .icon svg {
+    width: 1.375rem;
+    height: 1.375rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .banner {
@@ -1043,6 +1306,22 @@
     font-size: 0.875rem;
   }
 
+  .image {
+    flex: none;
+    width: min(60vw, 15rem, calc(18rem * var(--ratio)));
+    min-height: 0;
+    aspect-ratio: var(--ratio);
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: 1rem;
+    background: var(--color-surface);
+  }
+
+  .image:disabled {
+    opacity: 1;
+  }
+
   .meta {
     flex: none;
     color: var(--color-text-muted);
@@ -1133,6 +1412,7 @@
 
   .failed {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
     margin-top: 0.25rem;
@@ -1175,11 +1455,18 @@
   .composer {
     grid-row: 4;
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: flex-end;
     padding: 0.5rem 0.75rem;
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
     border-top: 1px solid var(--color-border);
+  }
+
+  .notice {
+    flex: 0 0 100%;
+    color: var(--color-danger);
+    font-size: 0.875rem;
   }
 
   .field {
@@ -1218,5 +1505,10 @@
     min-height: 2.75rem;
     padding: 0.5rem 1rem;
     border-radius: 1.375rem;
+  }
+
+  .composer button.icon {
+    width: 2.75rem;
+    padding: 0;
   }
 </style>
