@@ -557,6 +557,7 @@ describe('deleting', () => {
         kind: 'text',
         body: null,
         target: null,
+        reactions: [],
         sentAt: expect.any(Number),
         rev: 5,
         deleted: 'sender',
@@ -568,6 +569,201 @@ describe('deleting', () => {
       ['text', null],
       ['text', 'sender'],
       ['text', null],
+    ])
+    a.close()
+  })
+})
+
+describe('reacting', () => {
+  const reaction = (seed: string) => seed.repeat(124)
+
+  it('keeps one reaction for each member on a message, and tells everyone', async () => {
+    const { owner, roomId, ownerId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    await a.expect('hello')
+    await b.expect('hello')
+    const id = messageId()
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody(),
+    })
+    const sent = (await a.expect('message')).message
+    await b.expect('message')
+
+    b.send({
+      t: 'react',
+      id,
+      body: reaction('m'),
+    })
+    const first = await a.expect('message')
+    expect(first.message).toEqual({
+      ...sent,
+      rev: sent.rev + 1,
+      reactions: [
+        {
+          userId: member.userId,
+          body: reaction('m'),
+        },
+      ],
+    })
+    expect(await b.expect('message')).toEqual(first)
+
+    a.send({
+      t: 'react',
+      id,
+      body: reaction('o'),
+    })
+    expect((await b.expect('message')).message.reactions).toEqual([
+      {
+        userId: member.userId,
+        body: reaction('m'),
+      },
+      {
+        userId: ownerId,
+        body: reaction('o'),
+      },
+    ])
+    await a.expect('message')
+
+    b.send({
+      t: 'react',
+      id,
+      body: reaction('n'),
+    })
+    expect((await a.expect('message')).message).toMatchObject({
+      rev: sent.rev + 3,
+      reactions: [
+        {
+          userId: ownerId,
+          body: reaction('o'),
+        },
+        {
+          userId: member.userId,
+          body: reaction('n'),
+        },
+      ],
+    })
+    await b.expect('message')
+
+    a.send({ t: 'react', id, body: null })
+    expect((await b.expect('message')).message.reactions).toEqual([
+      {
+        userId: member.userId,
+        body: reaction('n'),
+      },
+    ])
+    await a.expect('message')
+    a.send({ t: 'react', id, body: null })
+    b.send({ t: 'react', id, body: null })
+    expect((await a.expect('message')).message).toMatchObject({ rev: sent.rev + 5, reactions: [] })
+    await b.expect('message')
+    expect(a.pending()).toBe(0)
+
+    const hello = await (await connect(member.browser, roomId)).expect('hello')
+    expect(hello.unread).toBe(2)
+    a.close()
+    b.close()
+  })
+
+  it('ignores a reaction that is not sealed, or is for something that cannot have one', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const hello = await a.expect('hello')
+    const joined = hello.messages[0]!.id
+    const id = messageId()
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody(),
+    })
+    await a.expect('message')
+
+    for (const body of [
+      '\u{1F44D}',
+      'x'.repeat(123),
+      'x'.repeat(125),
+      7,
+      undefined,
+      { emoji: 1 },
+    ])
+      a.send({ t: 'react', id, body })
+    a.send({
+      t: 'react',
+      id: joined,
+      body: reaction('x'),
+    })
+    a.send({
+      t: 'react',
+      id: messageId(),
+      body: reaction('x'),
+    })
+    a.send({
+      t: 'react',
+      id: 'short',
+      body: reaction('x'),
+    })
+
+    a.send({
+      t: 'react',
+      id,
+      body: reaction('x'),
+    })
+    expect((await a.expect('message')).message.reactions).toHaveLength(1)
+    expect((await owner.post(`${roomOrigin(roomId)}/api/room/messages/delete`, { id })).status).toBe(200)
+    expect((await a.expect('message')).message).toMatchObject({ deleted: 'sender', reactions: [] })
+    a.send({
+      t: 'react',
+      id,
+      body: reaction('y'),
+    })
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      expect(state.storage.sql.exec('SELECT reactions FROM messages WHERE id = ?', id).one().reactions).toBeNull()
+    })
+
+    expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(200)
+    await a.expect('members')
+    expect((await a.expect('message')).message.kind).toBe('suspended')
+    expect(a.pending()).toBe(0)
+    a.close()
+  })
+
+  it('keeps the reactions of a member who is suspended later, and sends them with the history', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    await a.expect('hello')
+    await b.expect('hello')
+    const id = messageId()
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody(),
+    })
+    await a.expect('message')
+    b.send({
+      t: 'react',
+      id,
+      body: reaction('m'),
+    })
+    await a.expect('message')
+    await admin(owner, roomId, 'members/suspend', { userId: member.userId })
+
+    const hello = await (await connect(owner, roomId)).expect('hello')
+    expect(hello.messages.find(message => message.id === id)!.reactions).toEqual([
+      {
+        userId: member.userId,
+        body: reaction('m'),
+      },
+    ])
+    const back = await (await connect(owner, roomId, 2)).expect('hello')
+    expect(back.messages.map(message => [message.kind, message.reactions.length])).toEqual([
+      ['text', 1],
+      ['suspended', 0],
     ])
     a.close()
   })
@@ -718,6 +914,7 @@ describe('when access ends', () => {
       kind: 'joined',
       body: null,
       target: member.userId,
+      reactions: [],
       sentAt: expect.any(Number),
       rev: 1,
       deleted: null,

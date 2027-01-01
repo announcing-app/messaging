@@ -4,6 +4,7 @@ export const MESSAGE_ID_PATTERN = /^[\w-]{22}$/
 export const MESSAGE_TEXT_MAX_LENGTH = 5000
 export const SEALED_MESSAGE_MAX_LENGTH = 90_000
 export const SEALED_MESSAGE_PATTERN = /^[\w-]{40,90000}$/
+export const SEALED_REACTION_PATTERN = /^[\w-]{124}$/
 export const HISTORY_PAGE_SIZE = 50
 export const SYNC_LIMIT = 200
 export const SOCKET_FRAME_MAX_LENGTH = 100_000
@@ -31,9 +32,15 @@ export interface ChatMessage {
   kind: MessageKind
   body: string | null
   target: string | null
+  reactions: Reaction[]
   sentAt: number
   rev: number
   deleted: 'sender' | 'admin' | null
+}
+
+export interface Reaction {
+  userId: string
+  body: string
 }
 
 export interface ChatMember {
@@ -50,6 +57,7 @@ export type ClientFrame =
   | { t: 'send', id: string, body: string }
   | { t: 'history', before: number }
   | { t: 'read', seq: number }
+  | { t: 'react', id: string, body: string | null }
 
 export type ServerFrame =
   | {

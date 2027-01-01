@@ -1,5 +1,5 @@
 import type { MemberStatus } from '../../shared/api.ts'
-import type { ChatMember, ChatMessage, MessageKind, SystemKind } from '../../shared/chat.ts'
+import type { ChatMember, ChatMessage, MessageKind, Reaction, SystemKind } from '../../shared/chat.ts'
 import { HISTORY_PAGE_SIZE, SYNC_LIMIT } from '../../shared/chat.ts'
 
 interface MessageRow extends Record<string, SqlStorageValue> {
@@ -9,12 +9,13 @@ interface MessageRow extends Record<string, SqlStorageValue> {
   kind: string
   body: string
   target: string | null
+  reactions: string | null
   sent_at: number
   rev: number
   deleted_by: string | null
 }
 
-const COLUMNS = 'seq, id, sender, kind, body, target, sent_at, rev, deleted_by'
+const COLUMNS = 'seq, id, sender, kind, body, target, reactions, sent_at, rev, deleted_by'
 
 function toMessage(row: MessageRow): ChatMessage {
   const deleted = row.deleted_by === 'sender' || row.deleted_by === 'admin'
@@ -29,6 +30,9 @@ function toMessage(row: MessageRow): ChatMessage {
       ? null
       : row.body,
     target: row.target,
+    reactions: row.reactions === null
+      ? []
+      : JSON.parse(row.reactions) as Reaction[],
     sentAt: row.sent_at,
     rev: row.rev,
     deleted,
@@ -79,9 +83,33 @@ export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: 
 
 export function deleteMessage(sql: SqlStorage, id: string, by: 'sender' | 'admin', now: number): ChatMessage {
   const row = sql.exec<MessageRow>(
-    `UPDATE messages SET body = '', deleted_at = ?, deleted_by = ?, rev = ? WHERE id = ? RETURNING ${COLUMNS}`,
+    `UPDATE messages SET body = '', reactions = NULL, deleted_at = ?, deleted_by = ?, rev = ? WHERE id = ? RETURNING ${COLUMNS}`,
     now,
     by,
+    nextRev(sql),
+    id,
+  ).one()
+  return toMessage(row)
+}
+
+export function setReaction(sql: SqlStorage, id: string, userId: string, body: string | null): ChatMessage | undefined {
+  const message = findMessage(sql, id)
+  if (!message || message.kind !== 'text' || message.deleted)
+    return undefined
+  const others = message.reactions.filter(reaction => reaction.userId !== userId)
+  if (body === null && others.length === message.reactions.length)
+    return undefined
+  const next: Reaction[] = body === null
+    ? others
+    : [
+        ...others,
+        { userId, body },
+      ]
+  const row = sql.exec<MessageRow>(
+    `UPDATE messages SET reactions = ?, rev = ? WHERE id = ? RETURNING ${COLUMNS}`,
+    next.length > 0
+      ? JSON.stringify(next)
+      : null,
     nextRev(sql),
     id,
   ).one()

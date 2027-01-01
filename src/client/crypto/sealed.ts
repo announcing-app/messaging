@@ -1,7 +1,7 @@
 import { MASTER_KEY_VERSION, MEMBER_NAME_MAX_LENGTH, PASSPHRASE_MAX_LENGTH } from '../../shared/api.ts'
 import { fromBase64Url, randomBytes, toBase64Url, utf8 } from '../../shared/base64url.ts'
 
-export type SealPurpose = 'username' | 'passphrase' | 'message'
+export type SealPurpose = 'username' | 'passphrase' | 'message' | 'reaction'
 
 export interface SealContext {
   purpose: SealPurpose

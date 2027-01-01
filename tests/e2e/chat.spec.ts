@@ -266,11 +266,14 @@ test.describe('talking', () => {
     await sendMessage(member.page, 'keep this')
     await sendMessage(member.page, 'oops, wrong room')
     await sendMessage(admin.page, 'from the admin')
-    await expect(member.page.getByTestId('message-menu')).toHaveCount(2)
-    await expect(admin.page.getByTestId('message-menu')).toHaveCount(3)
+    await member.page.getByTestId('message').filter({ hasText: 'from the admin' }).getByTestId('message-menu').click()
+    await expect(member.page.getByTestId('react')).toHaveCount(6)
+    await expect(member.page.getByTestId('delete-message')).toHaveCount(0)
 
     const mistake = member.page.getByTestId('message').filter({ hasText: 'oops' })
     await mistake.getByTestId('message-menu').click()
+    await expect(member.page.getByTestId('delete-message')).toHaveText('Unsend')
+    await member.page.getByTestId('delete-message').click()
     await expect(member.page.getByTestId('message-confirm')).toContainText('Unsend this message? It is removed for everyone.')
     expect(await horizontalOverflow(member.page)).toBe(0)
     await member.page.getByTestId('delete-no').click()
@@ -278,15 +281,18 @@ test.describe('talking', () => {
     await expect(texts(admin.page)).toHaveText(['keep this', 'oops, wrong room', 'from the admin'])
 
     await mistake.getByTestId('message-menu').click()
+    await member.page.getByTestId('delete-message').click()
     await member.page.getByTestId('delete-yes').click()
     const afterUnsend = ['keep this', 'This message was unsent.', 'from the admin']
     await expect(texts(member.page)).toHaveText(afterUnsend)
     await expect(texts(admin.page)).toHaveText(afterUnsend)
     await expect(member.page.getByTestId('message-confirm')).toHaveCount(0)
-    await expect(member.page.getByTestId('message-menu')).toHaveCount(1)
+    await expect(member.page.getByTestId('message-menu')).toHaveCount(2)
     await expect(admin.page.getByTestId('message-menu')).toHaveCount(2)
 
     await admin.page.getByTestId('message').filter({ hasText: 'keep this' }).getByTestId('message-menu').click()
+    await expect(admin.page.getByTestId('delete-message')).toHaveText('Delete')
+    await admin.page.getByTestId('delete-message').click()
     await expect(admin.page.getByTestId('message-confirm')).toContainText('Delete this message? It is removed for everyone and cannot be restored.')
     await admin.page.getByTestId('delete-yes').click()
     const afterDelete = ['An admin deleted this message.', 'This message was unsent.', 'from the admin']
@@ -296,7 +302,7 @@ test.describe('talking', () => {
 
     await member.page.reload()
     await expect(texts(member.page)).toHaveText(afterDelete)
-    await expect(member.page.getByTestId('message-menu')).toHaveCount(0)
+    await expect(member.page.getByTestId('message-menu')).toHaveCount(1)
     await expect(member.page.getByText('oops')).toHaveCount(0)
     await expect(member.page.getByText('keep this')).toHaveCount(0)
   })
@@ -320,6 +326,7 @@ test.describe('talking', () => {
     })
 
     await admin.page.getByTestId('message-menu').click()
+    await admin.page.getByTestId('delete-message').click()
     await admin.page.getByTestId('delete-yes').click()
     await expect(admin.page.getByTestId('message-confirm')).toContainText('Confirm with your passkey to delete a message that someone else wrote.')
     expect(await horizontalOverflow(admin.page)).toBe(0)
@@ -336,6 +343,58 @@ test.describe('talking', () => {
     await expect(admin.page.getByTestId('home')).toHaveAttribute('data-link', 'open')
     await sendMessage(admin.page, 'removed, thanks')
     await expect(texts(member.page)).toHaveText(['An admin deleted this message.', 'removed, thanks'])
+  })
+
+  test('members react to a message with one emoji each', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Thumbs')
+    const frames: string[] = []
+    member.page.on('websocket', (socket) => {
+      socket.on('framesent', frame => frames.push(String(frame.payload)))
+      socket.on('framereceived', frame => frames.push(String(frame.payload)))
+    })
+    await member.page.reload()
+    await sendMessage(admin.page, 'Lunch at noon?')
+    await expect(texts(member.page)).toHaveText(['Lunch at noon?'])
+
+    await member.page.getByTestId('message-menu').click()
+    await expect(member.page.getByTestId('react')).toHaveText([
+      '\u{1F44D}',
+      '\u2764\uFE0F',
+      '\u{1F602}',
+      '\u{1F62E}',
+      '\u{1F622}',
+      '\u{1F64F}',
+    ])
+    expect(await horizontalOverflow(member.page)).toBe(0)
+    await member.page.getByTestId('react').first().click()
+    await expect(member.page.getByTestId('message-panel')).toHaveCount(0)
+    await expect(member.page.getByTestId('reaction')).toHaveText('\u{1F44D} 1')
+    await expect(member.page.getByTestId('reaction')).toHaveAttribute('aria-pressed', 'true')
+    await expect(admin.page.getByTestId('reaction')).toHaveText('\u{1F44D} 1')
+    await expect(admin.page.getByTestId('reaction')).toHaveAttribute('aria-pressed', 'false')
+
+    await admin.page.getByTestId('reaction').click()
+    await expect(member.page.getByTestId('reaction')).toHaveText('\u{1F44D} 2')
+    await expect(admin.page.getByTestId('reaction')).toHaveAttribute('aria-pressed', 'true')
+
+    await member.page.getByTestId('message-menu').click()
+    await expect(member.page.getByTestId('react').first()).toHaveAttribute('aria-pressed', 'true')
+    await member.page.getByTestId('react').nth(1).click()
+    await expect(admin.page.getByTestId('reaction')).toHaveText(['\u{1F44D} 1', '\u2764\uFE0F 1'])
+    await expect(member.page.getByTestId('reaction')).toHaveText(['\u{1F44D} 1', '\u2764\uFE0F 1'])
+
+    await member.page.reload()
+    await expect(member.page.getByTestId('reaction')).toHaveText(['\u{1F44D} 1', '\u2764\uFE0F 1'])
+    await expect(member.page.getByTestId('reaction').nth(1)).toHaveAttribute('aria-pressed', 'true')
+    await member.page.getByTestId('reaction').nth(1).click()
+    await expect(admin.page.getByTestId('reaction')).toHaveText(['\u{1F44D} 1'])
+    await admin.page.getByTestId('reaction').click()
+    await expect(member.page.getByTestId('reaction')).toHaveCount(0)
+    await expect(member.page).toHaveTitle('Thumbs')
+
+    expect(frames.filter(frame => frame.includes('"t":"react"')).length).toBe(3)
+    for (const emoji of ['\u{1F44D}', '\u2764'])
+      expect(frames.filter(frame => frame.includes(emoji))).toEqual([])
   })
 
   test('a suspended member is taken out at once, and what they wrote stays with a mark', async ({ device }) => {
@@ -409,11 +468,17 @@ test.describe('Japanese', () => {
     await sendMessage(page, 'こんにちは')
     await expect(page.getByTestId('day')).toHaveText(/^\d{4}年\d{1,2}月\d{1,2}日\(.\)$/)
     await page.getByTestId('message-menu').click()
+    await expect(page.getByRole('group', { name: 'リアクション' })).toBeVisible()
+    await page.getByTestId('react').first().click()
+    await expect(page.getByTestId('reaction')).toHaveText('\u{1F44D} 1')
+    await page.getByTestId('message-menu').click()
+    await page.getByTestId('delete-message').click()
     await expect(page.getByTestId('message-confirm')).toContainText('このメッセージの送信を取り消しますか? 全員の画面から消えます。')
     await expect(page.getByTestId('delete-yes')).toHaveText('送信を取り消す')
     await expect(page.getByTestId('delete-no')).toHaveText('やめる')
     await page.getByTestId('delete-yes').click()
     await expect(page.getByTestId('message-text')).toHaveText('送信が取り消されました。')
+    await expect(page.getByTestId('reaction')).toHaveCount(0)
     await page.getByTestId('message-input').fill('あ'.repeat(5001))
     await expect(page.getByTestId('counter')).toHaveText('5,001 / 5,000')
     expect(await horizontalOverflow(page)).toBe(0)

@@ -9,6 +9,7 @@
   import { randomToken } from '../../shared/base64url.ts'
   import { MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
+  import { openReaction, sealReaction } from '../crypto/reaction.ts'
   import { unsealText } from '../crypto/sealed.ts'
   import { errorCode, post as postJson } from '../lib/api.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
@@ -51,14 +52,32 @@
       time: string
       state: 'sent' | 'sending' | 'failed'
       deleted: 'sender' | 'admin' | null
+      canReact: boolean
       canDelete: boolean
+      reactions: ReactionGroup[]
+      reacted: string | undefined
     }
+
+  interface ReactionGroup {
+    emoji: string
+    count: number
+    mine: boolean
+  }
 
   interface Menu {
     id: string
-    phase: 'ask' | 'working' | 'passkey'
+    phase: 'open' | 'ask' | 'working' | 'passkey'
     notice?: string
   }
+
+  const EMOJI = [
+    '\u{1F44D}',
+    '\u2764\uFE0F',
+    '\u{1F602}',
+    '\u{1F62E}',
+    '\u{1F622}',
+    '\u{1F64F}',
+  ]
 
   const SYSTEM_TEXT: Record<SystemKind, (input: { name: string }) => string> = {
     joined: m.chat_system_joined,
@@ -85,6 +104,7 @@
   const pageTitle = document.title
   const texts = new SvelteMap<string, { rev: number, text: string | undefined }>()
   const names = new SvelteMap<string, string>()
+  const emojis = new SvelteMap<string, string | undefined>()
   let key: CryptoKey | undefined
   let connection: ChatConnection | undefined
   let queue = Promise.resolve()
@@ -110,6 +130,23 @@
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
 
+  function grouped(message: ChatMessage): ReactionGroup[] {
+    const groups: ReactionGroup[] = []
+    for (const reaction of message.reactions) {
+      const emoji = emojis.get(reaction.body)
+      if (!emoji)
+        continue
+      let group = groups.find(item => item.emoji === emoji)
+      if (!group) {
+        group = { emoji, count: 0, mine: false }
+        groups.push(group)
+      }
+      group.count++
+      group.mine ||= reaction.userId === session.userId
+    }
+    return groups
+  }
+
   const rows = $derived.by(() => {
     const result: Row[] = []
     if (!timeline)
@@ -129,6 +166,7 @@
       deleted?: 'sender' | 'admin' | null
       kind?: MessageKind
       target?: string | null
+      reactions?: ReactionGroup[]
     }) {
       const mine = entry.sender === session.userId
       if (!marked && entry.seq !== undefined && entry.seq > unreadFrom! && !mine) {
@@ -176,7 +214,10 @@
         time: timeFormat.format(date),
         state: entry.state,
         deleted: entry.deleted ?? null,
+        canReact: entry.state === 'sent' && !entry.deleted,
         canDelete: entry.state === 'sent' && !entry.deleted && (mine || session.admin),
+        reactions: entry.reactions ?? [],
+        reacted: entry.reactions?.find(item => item.mine)?.emoji,
       })
       previous = entry.sender
     }
@@ -192,6 +233,7 @@
         deleted: message.deleted,
         kind: message.kind,
         target: message.target,
+        reactions: grouped(message),
       })
     }
     const stored = timeline.messages
@@ -214,7 +256,19 @@
     if (!roomKey)
       return
     await Promise.all(messages.map(async (message) => {
-      if (message.kind !== 'text' || texts.get(message.id)?.rev === message.rev)
+      if (message.kind !== 'text')
+        return
+      await Promise.all(message.reactions.map(async (reaction) => {
+        if (emojis.has(reaction.body))
+          return
+        let emoji: string | undefined
+        try {
+          emoji = await openReaction(roomKey, { roomId, userId: reaction.userId, messageId: message.id }, reaction.body)
+        }
+        catch {}
+        emojis.set(reaction.body, emoji)
+      }))
+      if (texts.has(message.id) && message.body !== null)
         return
       let text: string | undefined
       if (message.body !== null && message.sender !== null) {
@@ -392,6 +446,17 @@
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing)
       submit()
+  }
+
+  async function react(id: string, emoji: string, mine: boolean) {
+    menu = undefined
+    const roomKey = key
+    if (!roomKey)
+      return
+    const body = mine
+      ? null
+      : await sealReaction(roomKey, { roomId, userId: session.userId, messageId: id }, emoji)
+    connection?.send({ t: 'react', id, body })
   }
 
   async function remove(id: string) {
@@ -588,7 +653,7 @@
                       <time>{row.time}</time>
                     {/if}
                   </p>
-                  {#if row.canDelete}
+                  {#if row.canReact}
                     <button
                       type='button'
                       class='more'
@@ -597,11 +662,48 @@
                       data-testid='message-menu'
                       onclick={() => menu = menu?.id === row.key
                         ? undefined
-                        : { id: row.key, phase: 'ask' }}
+                        : { id: row.key, phase: 'open' }}
                     >⋯</button>
                   {/if}
                 </div>
-                {#if row.canDelete && menu?.id === row.key}
+                {#if row.reactions.length > 0}
+                  <div class='reactions'>
+                    {#each row.reactions as item (item.emoji)}
+                      <button
+                        type='button'
+                        class={[
+                          'chip',
+                          { own: item.mine },
+                        ]}
+                        aria-label={m.chat_reaction({ emoji: item.emoji, count: item.count })}
+                        aria-pressed={item.mine}
+                        data-testid='reaction'
+                        onclick={() => react(row.key, item.emoji, item.mine)}
+                      >
+                        <span>{item.emoji}</span>
+                        <span>{item.count}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+                {#if row.canReact && menu?.id === row.key && menu.phase === 'open'}
+                  <div class='confirm' data-testid='message-panel'>
+                    <div class='palette' role='group' aria-label={m.chat_react()}>
+                      {#each EMOJI as emoji (emoji)}
+                        <button type='button' class='emoji' aria-pressed={row.reacted === emoji} data-testid='react' onclick={() => react(row.key, emoji, row.reacted === emoji)}>{emoji}</button>
+                      {/each}
+                    </div>
+                    {#if row.canDelete}
+                      <div class='choices'>
+                        <button type='button' class='secondary danger' data-testid='delete-message' onclick={() => menu = { id: row.key, phase: 'ask' }}>
+                          {row.mine
+                            ? m.chat_unsend()
+                            : m.chat_delete()}
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {:else if row.canDelete && menu?.id === row.key}
                   <div class='confirm' data-testid='message-confirm'>
                     {#if menu.phase === 'passkey'}
                       <p>{m.chat_delete_passkey()}</p>
@@ -885,6 +987,50 @@
     border: 1px solid var(--color-border);
     border-radius: var(--radius);
     font-size: 0.875rem;
+  }
+
+  .reactions,
+  .palette {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .reactions {
+    margin-top: 0.125rem;
+  }
+
+  .chip {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+    width: auto;
+    min-height: 2rem;
+    padding: 0 0.625rem;
+    border-color: var(--color-border);
+    border-radius: 1rem;
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-size: 0.8125rem;
+    font-weight: 400;
+  }
+
+  .chip.own {
+    border-color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  }
+
+  .emoji {
+    width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    font-size: 1.375rem;
+  }
+
+  .emoji[aria-pressed='true'] {
+    border-color: var(--color-accent);
   }
 
   .choices {

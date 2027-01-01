@@ -6,12 +6,12 @@ import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
-import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isMessageId, SEALED_MESSAGE_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
+import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
-import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
+import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, setReaction, storedBody, unreadCount } from './chat.ts'
 import { migrate } from './schema.ts'
 
 const MINUTE = 60 * 1000
@@ -212,6 +212,11 @@ export class Room extends DurableObject<Env> {
     }
     else if (frame.t === 'read' && Number.isSafeInteger(frame.seq)) {
       this.#read(socket, state, frame.seq!)
+    }
+    else if (frame.t === 'react' && isMessageId(frame.id) && (frame.body === null || (typeof frame.body === 'string' && SEALED_REACTION_PATTERN.test(frame.body)))) {
+      const message = setReaction(this.#sql, frame.id, state.userId, frame.body)
+      if (message)
+        this.#broadcast({ t: 'message', message })
     }
   }
 

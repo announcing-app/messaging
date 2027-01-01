@@ -166,5 +166,7 @@
   "chat_system_left": "{name} left.",
   "chat_system_suspended": "{name} was suspended.",
   "chat_system_admin_added": "{name} became an admin.",
-  "chat_system_admin_removed": "{name} is no longer an admin."
+  "chat_system_admin_removed": "{name} is no longer an admin.",
+  "chat_react": "React",
+  "chat_reaction": "{emoji} {count}"
 }

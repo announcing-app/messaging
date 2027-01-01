@@ -118,6 +118,10 @@ const systemMessages: Migration = (sql) => {
   sql.exec('ALTER TABLE messages ADD COLUMN target TEXT REFERENCES users (id)')
 }
 
+const reactions: Migration = (sql) => {
+  sql.exec('ALTER TABLE messages ADD COLUMN reactions TEXT')
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
@@ -125,6 +129,7 @@ export const ROOM_MIGRATIONS: readonly Migration[] = [
   messages,
   passIds,
   systemMessages,
+  reactions,
 ]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {

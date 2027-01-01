@@ -166,5 +166,7 @@
   "chat_system_left": "{name} が退室しました。",
   "chat_system_suspended": "{name} が停止されました。",
   "chat_system_admin_added": "{name} が管理者になりました。",
-  "chat_system_admin_removed": "{name} が管理者ではなくなりました。"
+  "chat_system_admin_removed": "{name} が管理者ではなくなりました。",
+  "chat_react": "リアクション",
+  "chat_reaction": "{emoji} {count}"
 }
