@@ -1,0 +1,9 @@
+{
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "app_name": "Messaging",
+  "loading": "Loading…",
+  "load_failed": "Could not load this page. Check your connection and try again.",
+  "base_tagline": "Private group chat that runs in your browser.",
+  "room_placeholder": "This room is not available yet.",
+  "not_found": "There is nothing at this address."
+}
