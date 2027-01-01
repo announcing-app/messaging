@@ -1,6 +1,61 @@
 export type Migration = (sql: SqlStorage) => void
 
-export const ROOM_MIGRATIONS: readonly Migration[] = []
+const initial: Migration = (sql) => {
+  sql.exec(`
+    CREATE TABLE room (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      challenge_key BLOB NOT NULL,
+      setup_token_hash TEXT,
+      setup_user_id TEXT,
+      setup_expires_at INTEGER
+    ) STRICT
+  `)
+  sql.exec(`
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      admin INTEGER NOT NULL CHECK (admin IN (0, 1)),
+      created_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
+  `)
+  sql.exec(`
+    CREATE TABLE passkeys (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users (id),
+      public_key BLOB NOT NULL,
+      counter INTEGER NOT NULL,
+      transports TEXT NOT NULL,
+      aaguid TEXT NOT NULL,
+      backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+      wrapped_key TEXT NOT NULL,
+      key_version INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
+  `)
+  sql.exec('CREATE INDEX passkeys_user ON passkeys (user_id)')
+  sql.exec(`
+    CREATE TABLE passes (
+      id INTEGER PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL REFERENCES users (id),
+      device TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    ) STRICT
+  `)
+  sql.exec('CREATE INDEX passes_user ON passes (user_id, last_used_at)')
+  sql.exec(`
+    CREATE TABLE used_challenges (
+      nonce TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
+  `)
+}
+
+export const ROOM_MIGRATIONS: readonly Migration[] = [initial]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
   const current = storage.kv.get<number>('schema_version') ?? 0
