@@ -1,14 +1,17 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
+import type { ClientFrame, ServerFrame } from '../../shared/chat.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
+import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isMessageId, SEALED_MESSAGE_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
+import { changedSince, chatMembers, currentRev, findMessage, insertMessage, markRead, pageBefore, readSeqOf, storedBody, unreadCount } from './chat.ts'
 import { migrate } from './schema.ts'
 
 const MINUTE = 60 * 1000
@@ -82,6 +85,11 @@ interface PassRow extends Record<string, SqlStorageValue> {
   last_used_at: number
 }
 
+interface SocketState {
+  userId: string
+  passId: number
+}
+
 interface InviteRow extends Record<string, SqlStorageValue> {
   user_id: string
   verifier_hash: string
@@ -134,10 +142,180 @@ export class Room extends DurableObject<Env> {
     super(ctx, env)
     this.#schemaVersion = migrate(ctx.storage)
     this.#sql = ctx.storage.sql
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(SOCKET_PING, SOCKET_PONG))
   }
 
   schemaVersion(): number {
     return this.#schemaVersion
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const token = request.headers.get('X-Pass')
+    const hash = token
+      ? await hashToken(token)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    const pair = new WebSocketPair()
+    const [client, server] = [pair[0], pair[1]]
+    if (!pass) {
+      server.accept()
+      server.close(CLOSE_NOT_ENTERED, 'not_entered')
+      return new Response(null, { status: 101, webSocket: client })
+    }
+
+    const open = this.ctx.getWebSockets(pass.user_id)
+    for (const socket of open.slice(0, Math.max(0, open.length - SOCKETS_PER_MEMBER + 1)))
+      socket.close(CLOSE_REPLACED, 'replaced')
+    this.ctx.acceptWebSocket(server, [pass.user_id])
+    const state: SocketState = { userId: pass.user_id, passId: pass.id }
+    server.serializeAttachment(state)
+    server.send(JSON.stringify(this.#hello(pass.user_id, Number(new URL(request.url).searchParams.get('rev')))))
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  override webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): void {
+    const state = socket.deserializeAttachment() as SocketState | null
+    if (!state || !this.#passIsValid(state.passId)) {
+      socket.close(CLOSE_NOT_ENTERED, 'not_entered')
+      return
+    }
+    if (typeof data !== 'string' || data.length > SOCKET_FRAME_MAX_LENGTH) {
+      socket.close(1009, 'too_large')
+      return
+    }
+    let frame: Partial<ClientFrame>
+    try {
+      const parsed: unknown = JSON.parse(data)
+      if (typeof parsed !== 'object' || parsed === null)
+        return
+      frame = parsed
+    }
+    catch {
+      return
+    }
+    if (frame.t === 'send') {
+      this.#receive(socket, state, frame)
+    }
+    else if (frame.t === 'history' && Number.isSafeInteger(frame.before)) {
+      this.#send(socket, {
+        t: 'history',
+        before: frame.before!,
+        ...pageBefore(this.#sql, frame.before),
+      })
+    }
+    else if (frame.t === 'read' && Number.isSafeInteger(frame.seq)) {
+      this.#read(socket, state, frame.seq!)
+    }
+  }
+
+  override webSocketClose(socket: WebSocket, code: number): void {
+    try {
+      socket.close(code === 1005 || code === 1006
+        ? 1000
+        : code)
+    }
+    catch {}
+  }
+
+  #hello(userId: string, since: number): ServerFrame {
+    const changed = Number.isSafeInteger(since) && since > 0
+      ? changedSince(this.#sql, since)
+      : undefined
+    return {
+      t: 'hello',
+      userId,
+      rev: currentRev(this.#sql),
+      reset: !changed,
+      ...(changed
+        ? { messages: changed, more: false }
+        : pageBefore(this.#sql, undefined)),
+      readSeq: readSeqOf(this.#sql, userId),
+      unread: unreadCount(this.#sql, userId),
+      members: chatMembers(this.#sql),
+    }
+  }
+
+  #receive(socket: WebSocket, state: SocketState, frame: Partial<Extract<ClientFrame, { t: 'send' }>>): void {
+    const { id, body } = frame
+    if (!isMessageId(id))
+      return
+    if (typeof body !== 'string' || !SEALED_MESSAGE_PATTERN.test(body)) {
+      this.#send(socket, { t: 'rejected', id, reason: 'invalid' })
+      return
+    }
+    const existing = findMessage(this.#sql, id)
+    if (existing) {
+      this.#send(socket, existing.sender === state.userId && storedBody(this.#sql, id) === body
+        ? { t: 'message', message: existing }
+        : { t: 'rejected', id, reason: 'duplicate' })
+      return
+    }
+    const message = insertMessage(this.#sql, {
+      id,
+      sender: state.userId,
+      kind: 'text',
+      body,
+      now: Date.now(),
+    })
+    this.#broadcast({ t: 'message', message })
+  }
+
+  #read(socket: WebSocket, state: SocketState, seq: number): void {
+    const frame: ServerFrame = {
+      t: 'read',
+      seq: markRead(this.#sql, state.userId, seq),
+    }
+    for (const other of this.ctx.getWebSockets(state.userId)) {
+      if (other !== socket)
+        this.#send(other, frame)
+    }
+  }
+
+  #send(socket: WebSocket, frame: ServerFrame): void {
+    try {
+      socket.send(JSON.stringify(frame))
+    }
+    catch {}
+  }
+
+  #broadcast(frame: ServerFrame): void {
+    const text = JSON.stringify(frame)
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.send(text)
+      }
+      catch {}
+    }
+  }
+
+  #passIsValid(passId: number): boolean {
+    return this.#sql.exec(
+      `SELECT 1 FROM passes JOIN users ON users.id = passes.user_id WHERE passes.id = ? AND users.status = 'active'`,
+      passId,
+    ).toArray().length > 0
+  }
+
+  #membershipChanged(): void {
+    const valid = new Set(this.#sql.exec<{ id: number }>(
+      `SELECT passes.id FROM passes JOIN users ON users.id = passes.user_id WHERE users.status = 'active'`,
+    ).toArray().map(row => row.id))
+    for (const socket of this.ctx.getWebSockets()) {
+      const state = socket.deserializeAttachment() as SocketState | null
+      if (!state || !valid.has(state.passId))
+        socket.close(CLOSE_NOT_ENTERED, 'not_entered')
+    }
+    this.#broadcast({
+      t: 'members',
+      members: chatMembers(this.#sql),
+    })
+  }
+
+  #settled<T>(result: Result<T>): Result<T> {
+    if (result.ok)
+      this.#membershipChanged()
+    return result
   }
 
   async create(input: { roomId: string, name: string }): Promise<Result<{ setupToken: string }>> {
@@ -303,7 +481,7 @@ export class Room extends DurableObject<Env> {
     const passToken = randomToken()
     const passHash = await hashToken(passToken)
 
-    return this.ctx.storage.transactionSync(() => {
+    return this.#settled(this.ctx.storage.transactionSync(() => {
       const now = Date.now()
       const passkey = this.#passkey(known.id)
       const user = passkey && this.#sql.exec<{ admin: number }>(`SELECT admin FROM users WHERE id = ? AND status = 'active'`, passkey.user_id).toArray()[0]
@@ -328,7 +506,7 @@ export class Room extends DurableObject<Env> {
         passToken,
         wrappedKey: { keyVersion: passkey.key_version, data: passkey.wrapped_key },
       })
-    })
+    }))
   }
 
   async passkeys(passToken: string | undefined): Promise<Result<PasskeysResponse>> {
@@ -416,7 +594,7 @@ export class Room extends DurableObject<Env> {
   }
 
   async adminState(passToken: string | undefined): Promise<Result<AdminState>> {
-    return await this.#asAdmin(passToken, () => {})
+    return await this.#asAdmin(passToken, () => {}, false)
   }
 
   async setPassphrase(input: { passToken: string | undefined, passphrase: string }): Promise<Result<AdminState>> {
@@ -559,7 +737,7 @@ export class Room extends DurableObject<Env> {
     const hash = input.passToken
       ? await hashToken(input.passToken)
       : undefined
-    return this.ctx.storage.transactionSync(() => {
+    return this.#settled(this.ctx.storage.transactionSync(() => {
       const pass = hash
         ? this.#pass(hash, Date.now())
         : undefined
@@ -570,14 +748,14 @@ export class Room extends DurableObject<Env> {
         passes: this.#passesOf(pass.user_id, pass.id),
         ended: input.passId === pass.id,
       })
-    })
+    }))
   }
 
   async leave(passToken: string | undefined): Promise<Result<null>> {
     const hash = passToken
       ? await hashToken(passToken)
       : undefined
-    return this.ctx.storage.transactionSync(() => {
+    return this.#settled(this.ctx.storage.transactionSync(() => {
       const member = this.#recentlyAuthenticated(hash, Date.now())
       if (!member.ok)
         return member
@@ -585,7 +763,7 @@ export class Room extends DurableObject<Env> {
         return fail('last_admin')
       this.#suspend(member.value.user_id)
       return ok(null)
-    })
+    }))
   }
 
   async invitePeek(inviteId: string): Promise<Result<{ roomName: string }>> {
@@ -650,7 +828,7 @@ export class Room extends DurableObject<Env> {
     const passToken = randomToken()
     const passHash = await hashToken(passToken)
 
-    return this.ctx.storage.transactionSync(() => {
+    return this.#settled(this.ctx.storage.transactionSync(() => {
       const now = Date.now()
       const invite = this.#checkInvite(input.inviteId, verifierHash, now)
       if (!invite.ok)
@@ -670,7 +848,7 @@ export class Room extends DurableObject<Env> {
         session: this.#sessionOf(room, userId, user.admin === 1),
         passToken,
       })
-    })
+    }))
   }
 
   #room(): RoomRow | undefined {
@@ -729,10 +907,17 @@ export class Room extends DurableObject<Env> {
       : fail('auth_required')
   }
 
-  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void): Promise<Result<AdminState>> {
+  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void, changes = true): Promise<Result<AdminState>> {
     const hash = passToken
       ? await hashToken(passToken)
       : undefined
+    const result = this.#adminTransaction(hash, action)
+    return changes
+      ? this.#settled(result)
+      : result
+  }
+
+  #adminTransaction(hash: string | undefined, action: (admin: PassRow, now: number) => RoomError | void): Result<AdminState> {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now()
       const admin = this.#admin(hash, now)

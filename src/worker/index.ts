@@ -431,6 +431,22 @@ adminAction(
   (stub, passToken, paused) => stub.setJoining({ passToken, paused }),
 )
 
+app.get('/api/room/socket', async (c) => {
+  const url = new URL(c.req.url)
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket')
+    return failure(c, 'bad_request', 400)
+  if (c.req.header('Origin') !== url.origin)
+    return failure(c, 'bad_origin', 403)
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const headers = new Headers({ Upgrade: 'websocket' })
+  const passToken = passOf(c)
+  if (passToken)
+    headers.set('X-Pass', passToken)
+  return await room.stub.fetch(new Request(url, { headers }))
+})
+
 app.get('/api/room/passes', async (c) => {
   const room = await roomOf(c)
   if (!room)

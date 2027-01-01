@@ -1,0 +1,461 @@
+import type { ApiErrorBody } from '../../src/shared/api.ts'
+import { runInDurableObject } from 'cloudflare:test'
+import { exports } from 'cloudflare:workers'
+import { describe, expect, it } from 'vitest'
+import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
+import {
+  addMember,
+  admin,
+  adminState,
+  Browser,
+  connect,
+  enter,
+  messageId,
+  openRoom,
+  roomOrigin,
+  sealedBody,
+  setPassphrase,
+  upgrade,
+} from './support/client.ts'
+
+async function room() {
+  const owner = new Browser()
+  const authenticator = new SoftAuthenticator()
+  const { roomId } = await openRoom(owner, authenticator)
+  expect((await setPassphrase(owner, roomId)).status).toBe(200)
+  const ownerId = (await adminState(owner, roomId)).body.userId
+  return {
+    owner,
+    authenticator,
+    roomId,
+    ownerId,
+  }
+}
+
+describe('connecting', () => {
+  it('greets a member with who they are, the members and no messages yet', async () => {
+    const { owner, roomId, ownerId } = await room()
+    const socket = await connect(owner, roomId)
+    expect(await socket.expect('hello')).toEqual({
+      t: 'hello',
+      userId: ownerId,
+      rev: 0,
+      reset: true,
+      messages: [],
+      more: false,
+      readSeq: 0,
+      unread: 0,
+      members: [
+        {
+          userId: ownerId,
+          name: null,
+          admin: true,
+          status: 'active',
+        },
+      ],
+    })
+    socket.close()
+  })
+
+  it('turns away a visitor, another site, and a plain request', async () => {
+    const { owner, roomId } = await room()
+    const visitor = await connect(new Browser(), roomId)
+    expect(await visitor.closed).toBe(4401)
+
+    const crossSite = await upgrade(owner, roomId, { origin: 'http://w3e5r7t9.app.localhost' })
+    expect(crossSite.status).toBe(403)
+    expect(await crossSite.json()).toEqual({ error: 'bad_origin' })
+
+    const plain = await owner.get<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/socket`)
+    expect(plain.status).toBe(400)
+    const unknown = await upgrade(owner, 'k7m2p9xq')
+    expect(unknown.status).toBe(404)
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      expect(state.getWebSockets()).toHaveLength(0)
+    })
+  })
+
+  it('keeps at most ten sockets for a member', async () => {
+    const { owner, roomId } = await room()
+    const first = await connect(owner, roomId)
+    const rest = []
+    for (let i = 0; i < 10; i++)
+      rest.push(await connect(owner, roomId))
+    expect(await first.closed).toBe(4409)
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      expect(state.getWebSockets()).toHaveLength(10)
+    })
+    for (const socket of rest)
+      socket.close()
+  })
+})
+
+describe('keeping the connection alive', () => {
+  it('answers a ping without a frame of its own', async () => {
+    const { owner, roomId } = await room()
+    const response = await upgrade(owner, roomId)
+    const socket = response.webSocket!
+    const received: string[] = []
+    const ponged = new Promise<void>((resolve) => {
+      socket.addEventListener('message', (event) => {
+        received.push(String(event.data))
+        if (event.data === 'pong')
+          resolve()
+      })
+    })
+    socket.accept()
+    socket.send('ping')
+    await ponged
+    expect(received.map(data => data === 'pong'
+      ? data
+      : (JSON.parse(data) as { t: string }).t)).toEqual(['hello', 'pong'])
+    socket.close()
+  })
+})
+
+describe('sending', () => {
+  it('delivers a message to every connected member, in order, with the sender the server knows', async () => {
+    const { owner, roomId, ownerId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    const phone = await connect(member.browser, roomId)
+    for (const socket of [a, b, phone])
+      await socket.expect('hello')
+
+    const first = messageId()
+    a.send({
+      t: 'send',
+      id: first,
+      body: sealedBody('x'),
+      sender: member.userId,
+      seq: 99,
+      sentAt: 1,
+    })
+    const received = await b.expect('message')
+    expect(received.message).toMatchObject({
+      seq: 1,
+      id: first,
+      sender: ownerId,
+      kind: 'text',
+      body: sealedBody('x'),
+      rev: 1,
+      deleted: null,
+    })
+    expect(Math.abs(received.message.sentAt - Date.now())).toBeLessThan(5000)
+    expect(await a.expect('message')).toEqual(received)
+    expect(await phone.expect('message')).toEqual(received)
+
+    const second = messageId()
+    b.send({
+      t: 'send',
+      id: second,
+      body: sealedBody('y'),
+    })
+    expect((await a.expect('message')).message).toMatchObject({
+      seq: 2,
+      id: second,
+      sender: member.userId,
+      rev: 2,
+    })
+
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      expect(state.storage.sql.exec('SELECT id, sender, body FROM messages ORDER BY seq').toArray()).toEqual([
+        {
+          id: first,
+          sender: ownerId,
+          body: sealedBody('x'),
+        },
+        {
+          id: second,
+          sender: member.userId,
+          body: sealedBody('y'),
+        },
+      ])
+    })
+    for (const socket of [a, b, phone])
+      socket.close()
+  })
+
+  it('stores a repeated send once, and refuses the same identifier for other content', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    await a.expect('hello')
+    await b.expect('hello')
+
+    const id = messageId()
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody('x'),
+    })
+    const stored = await a.expect('message')
+    await b.expect('message')
+
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody('x'),
+    })
+    expect(await a.expect('message')).toEqual(stored)
+    a.send({
+      t: 'send',
+      id,
+      body: sealedBody('z'),
+    })
+    expect(await a.expect('rejected')).toEqual({ t: 'rejected', id, reason: 'duplicate' })
+    b.send({
+      t: 'send',
+      id,
+      body: sealedBody('x'),
+    })
+    expect(await b.expect('rejected')).toEqual({ t: 'rejected', id, reason: 'duplicate' })
+    expect(b.pending()).toBe(0)
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      expect(state.storage.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n).toBe(1)
+    })
+    a.close()
+    b.close()
+  })
+
+  it('refuses content that is not sealed, and ignores frames it does not understand', async () => {
+    const { owner, roomId } = await room()
+    const socket = await connect(owner, roomId)
+    await socket.expect('hello')
+    for (const body of [
+      'Hello everyone, this is not encrypted at all!!',
+      'short',
+      'x'.repeat(90_001),
+      7,
+      undefined,
+    ]) {
+      const id = messageId()
+      socket.send({ t: 'send', id, body })
+      expect(await socket.expect('rejected')).toEqual({ t: 'rejected', id, reason: 'invalid' })
+    }
+    socket.send({
+      t: 'send',
+      id: 'short',
+      body: sealedBody(),
+    })
+    socket.send({ t: 'unknown' })
+    socket.send('not json')
+    socket.send('[]')
+    socket.send({ t: 'history', before: 'x' })
+    socket.send({ t: 'read', seq: 1.5 })
+    const id = messageId()
+    socket.send({
+      t: 'send',
+      id,
+      body: sealedBody(),
+    })
+    expect((await socket.expect('message')).message).toMatchObject({ seq: 1, id })
+
+    const flood = await connect(owner, roomId)
+    await flood.expect('hello')
+    flood.send('x'.repeat(100_001))
+    expect(await flood.closed).toBe(1009)
+    socket.close()
+  })
+})
+
+describe('history', () => {
+  it('greets with the latest 50 messages and pages backwards', async () => {
+    const { owner, roomId } = await room()
+    const writer = await connect(owner, roomId)
+    await writer.expect('hello')
+    for (let i = 1; i <= 120; i++) {
+      writer.send({
+        t: 'send',
+        id: messageId(),
+        body: sealedBody(),
+      })
+      await writer.expect('message')
+    }
+
+    const reader = await connect(owner, roomId)
+    const hello = await reader.expect('hello')
+    expect(hello.rev).toBe(120)
+    expect(hello.reset).toBe(true)
+    expect(hello.more).toBe(true)
+    expect(hello.messages.map(message => message.seq)).toEqual(Array.from({ length: 50 }, (_, i) => 71 + i))
+
+    reader.send({ t: 'history', before: 71 })
+    const older = await reader.expect('history')
+    expect(older.before).toBe(71)
+    expect(older.more).toBe(true)
+    expect(older.messages.map(message => message.seq)).toEqual(Array.from({ length: 50 }, (_, i) => 21 + i))
+    reader.send({ t: 'history', before: 21 })
+    const oldest = await reader.expect('history')
+    expect(oldest.more).toBe(false)
+    expect(oldest.messages.map(message => message.seq)).toEqual(Array.from({ length: 20 }, (_, i) => 1 + i))
+    reader.send({ t: 'history', before: 1 })
+    expect(await reader.expect('history')).toEqual({
+      t: 'history',
+      before: 1,
+      messages: [],
+      more: false,
+    })
+    writer.close()
+    reader.close()
+  })
+
+  it('brings a returning browser up to date from where it stopped', async () => {
+    const { owner, roomId } = await room()
+    const writer = await connect(owner, roomId)
+    await writer.expect('hello')
+    for (let i = 1; i <= 5; i++) {
+      writer.send({
+        t: 'send',
+        id: messageId(),
+        body: sealedBody(),
+      })
+      await writer.expect('message')
+    }
+    const back = await connect(owner, roomId, 3)
+    const hello = await back.expect('hello')
+    expect(hello).toMatchObject({ rev: 5, reset: false, more: false })
+    expect(hello.messages.map(message => message.seq)).toEqual([4, 5])
+    back.close()
+
+    const current = await connect(owner, roomId, 5)
+    expect(await current.expect('hello')).toMatchObject({ reset: false, messages: [] })
+    current.close()
+
+    for (let i = 6; i <= 210; i++) {
+      writer.send({
+        t: 'send',
+        id: messageId(),
+        body: sealedBody(),
+      })
+      await writer.expect('message')
+    }
+    const late = await connect(owner, roomId, 5)
+    const fresh = await late.expect('hello')
+    expect(fresh).toMatchObject({ rev: 210, reset: true, more: true })
+    expect(fresh.messages).toHaveLength(50)
+    expect(fresh.messages.at(-1)!.seq).toBe(210)
+    late.close()
+    writer.close()
+  })
+})
+
+describe('the read position', () => {
+  it('counts what others wrote after it, and is shared by a member\'s devices', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    await a.expect('hello')
+    for (let i = 1; i <= 3; i++) {
+      a.send({
+        t: 'send',
+        id: messageId(),
+        body: sealedBody(),
+      })
+      await a.expect('message')
+    }
+
+    const phone = await connect(member.browser, roomId)
+    const laptop = await connect(member.browser, roomId)
+    expect(await phone.expect('hello')).toMatchObject({ readSeq: 0, unread: 3 })
+    await laptop.expect('hello')
+    phone.send({ t: 'read', seq: 2 })
+    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
+    phone.send({ t: 'read', seq: 1 })
+    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
+    phone.send({ t: 'read', seq: 500 })
+    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 3 })
+    expect(phone.pending()).toBe(0)
+
+    phone.send({
+      t: 'send',
+      id: messageId(),
+      body: sealedBody(),
+    })
+    await phone.expect('message')
+    const again = await connect(member.browser, roomId)
+    expect(await again.expect('hello')).toMatchObject({ readSeq: 3, unread: 0 })
+    const own = await connect(owner, roomId)
+    expect(await own.expect('hello')).toMatchObject({ readSeq: 0, unread: 1 })
+    for (const socket of [a, phone, laptop, again, own])
+      socket.close()
+  })
+})
+
+describe('when access ends', () => {
+  it('closes the sockets of a suspended member and tells the others', async () => {
+    const { owner, roomId, ownerId } = await room()
+    const member = await addMember(owner, roomId)
+    const a = await connect(owner, roomId)
+    const b = await connect(member.browser, roomId)
+    await a.expect('hello')
+    expect((await b.expect('hello')).members).toHaveLength(2)
+
+    expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(200)
+    expect(await b.closed).toBe(4401)
+    expect(await a.expect('members')).toEqual({
+      t: 'members',
+      members: [
+        {
+          userId: ownerId,
+          name: null,
+          admin: true,
+          status: 'active',
+        },
+        {
+          userId: member.userId,
+          name: expect.any(String),
+          admin: false,
+          status: 'suspended',
+        },
+      ],
+    })
+
+    a.send({
+      t: 'send',
+      id: messageId(),
+      body: sealedBody(),
+    })
+    await a.expect('message')
+    expect(b.pending()).toBe(0)
+    expect(await (await connect(member.browser, roomId)).closed).toBe(4401)
+    a.close()
+  })
+
+  it('closes the socket of a revoked entry pass and keeps the member\'s other devices', async () => {
+    const { owner, roomId } = await room()
+    const member = await addMember(owner, roomId)
+    const laptop = new Browser()
+    await enter(laptop, member.authenticator, roomId)
+    const onPhone = await connect(member.browser, roomId)
+    const onLaptop = await connect(laptop, roomId)
+    await onPhone.expect('hello')
+    await onLaptop.expect('hello')
+
+    const passes = (await adminState(owner, roomId)).body.members[1]!.passes
+    await admin(owner, roomId, 'passes/revoke', { userId: member.userId, passId: passes[0]!.id })
+    expect(await onLaptop.closed).toBe(4401)
+    expect(await onPhone.expect('members')).toMatchObject({ t: 'members' })
+    onPhone.send({
+      t: 'send',
+      id: messageId(),
+      body: sealedBody(),
+    })
+    expect((await onPhone.expect('message')).message.sender).toBe(member.userId)
+    onPhone.close()
+  })
+
+  it('tells everyone when a member joins or becomes an admin', async () => {
+    const { owner, roomId } = await room()
+    const a = await connect(owner, roomId)
+    await a.expect('hello')
+    const member = await addMember(owner, roomId)
+    expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'invited'])
+    expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'active'])
+    await admin(owner, roomId, 'members/role', { userId: member.userId, admin: true })
+    expect((await a.expect('members')).members.map(row => row.admin)).toEqual([true, true])
+    a.close()
+  })
+})
