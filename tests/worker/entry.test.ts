@@ -51,20 +51,38 @@ describe('creating a room', () => {
       7,
       undefined,
     ]) {
-      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, { name })
+      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, { name, location: 'apac' })
       expect(reply.status, String(name)).toBe(400)
       expect(reply.body).toEqual({ error: 'bad_request' })
     }
     expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, {
       name: '家'.repeat(40),
+      location: 'apac',
     })).status).toBe(201)
-    expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, { name: '👨‍👩‍👧 family' })).status).toBe(201)
+    expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, { name: '👨‍👩‍👧 family', location: 'apac' })).status).toBe(201)
+  })
+
+  it('records the chosen region and refuses an unknown one', async () => {
+    const browser = new Browser()
+    const room = await createRoom(browser, 'Far away', 'weur')
+    expect(await env.DB.prepare('SELECT location FROM rooms WHERE id = ?').bind(room.roomId).first()).toEqual({ location: 'weur' })
+    for (const location of [
+      undefined,
+      '',
+      'mars',
+      'APAC',
+      7,
+    ]) {
+      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, { name: 'Nowhere', location })
+      expect(reply.status, String(location)).toBe(400)
+      expect(reply.body).toEqual({ error: 'bad_request' })
+    }
   })
 
   it('is offered only on the base domain', async () => {
     const browser = new Browser()
     const room = await createRoom(browser)
-    const reply = await browser.post<ApiErrorBody>(`${roomOrigin(room.roomId)}/api/rooms`, { name: 'Nested' })
+    const reply = await browser.post<ApiErrorBody>(`${roomOrigin(room.roomId)}/api/rooms`, { name: 'Nested', location: 'apac' })
     expect(reply.status).toBe(404)
   })
 

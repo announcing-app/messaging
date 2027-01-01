@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { createMasterKey, PRF_SALT, unwrapMasterKey, wrapMasterKey } from '../../src/client/crypto/master.ts'
+import { createMasterKey, PRF_SALT, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../../src/client/crypto/master.ts'
 import { fromBase64Url, randomBytes, toBase64Url } from '../../src/shared/base64url.ts'
 
 const binding = { roomId: 'k7m2p9xq', userId: 'AAECAwQFBgcICQoLDA0ODw' }
@@ -60,6 +60,18 @@ describe('master key wrapping', () => {
     await expect(crypto.subtle.exportKey('raw', key)).rejects.toThrow()
     const unwrapped = await unwrapMasterKey(await wrapMasterKey(raw, prf, binding), prf, binding)
     expect(unwrapped.extractable).toBe(false)
+  })
+
+  it('hands the same master key to a second passkey', async () => {
+    const created = await createMasterKey(prf, binding)
+    const otherPrf = randomBytes(32)
+    const bytes = await unwrapMasterKeyBytes(created.wrapped, prf, binding)
+    expect(bytes).toHaveLength(32)
+    const rewrapped = await wrapMasterKey(bytes, otherPrf, binding)
+    expect(rewrapped.data).not.toBe(created.wrapped.data)
+    expect(await fingerprint(await unwrapMasterKey(rewrapped, otherPrf, binding))).toBe(await fingerprint(created.key))
+    await expect(unwrapMasterKey(rewrapped, prf, binding)).rejects.toThrow()
+    await expect(unwrapMasterKeyBytes(created.wrapped, otherPrf, binding)).rejects.toThrow()
   })
 
   it('does not unwrap with another passkey output', async () => {

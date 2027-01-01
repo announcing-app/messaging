@@ -55,13 +55,15 @@ The `verify` skill explains how to read failures.
 ## Keys
 
 - The passkey's PRF output and the room's master key never leave the browser. The server stores only the master key wrapped for each passkey.
+- The browser keeps the master key as a non-extractable `CryptoKey`. The raw bytes exist only while a passkey is being added: the member authenticates with an existing passkey, the bytes are unwrapped, wrapped again for the new passkey, and zeroed.
+- The server accepts a new passkey only from an entry pass that was issued by a passkey authentication within the last ten minutes (`RECENT_AUTH_LIFETIME`). Use the same check for other actions that need a fresh confirmation.
 - `src/client/lib/passkey.ts` builds the JSON sent to the server by hand. Do not use `credential.toJSON()`: it includes the PRF output.
 - The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts` pins them. To change one, add a new version next to the old one.
 
 ## Testing
 
 - Passkeys are exercised with the soft authenticator in `tests/support/authenticator`. `core` implements an authenticator that produces responses in the real WebAuthn wire format, including PRF. `page.ts` replaces `navigator.credentials` in the page, and `playwright.ts` connects the two. Server-side verification is never faked.
-- One `SoftAuthenticator` instance stands for one passkey store (an iCloud Keychain account, for example). Attach the same instance to two browser contexts to model synced devices, and separate instances to model devices from different ecosystems. Its `prf` option reproduces stores that return no PRF value at creation (`get-only`) or never (`none`, `absent`).
+- One `SoftAuthenticator` instance stands for one passkey store (an iCloud Keychain account, for example). Attach the same instance to two browser contexts to model synced devices, and separate instances to model devices from different ecosystems. Its `prf` option reproduces stores that return no PRF value at creation (`get-only`) or never (`none`, `absent`). `device({ hybrid: [phone.authenticator] })` lets a device without a matching passkey use the phone's, the way signing in through a QR code does. New passkeys are still created on the device's own authenticator.
 - `tests/e2e/support/fixtures.ts` provides `device()`, which opens a browser context at a phone viewport with an authenticator attached. `tests/e2e/support/flows.ts` creates rooms through the screens.
 - `tests/worker/support/client.ts` provides `Browser`, a cookie jar that calls the Worker the way a page would, and helpers that create and enter rooms with a `SoftAuthenticator`.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.

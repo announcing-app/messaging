@@ -1,4 +1,7 @@
+import type { RoomLocation } from './location.ts'
+
 export const ROOM_NAME_MAX_LENGTH = 40
+export const PASSKEY_LIMIT = 5
 export const MASTER_KEY_VERSION = 1
 export const WRAPPED_KEY_PATTERN = /^[\w-]{80}$/
 
@@ -9,7 +12,7 @@ export interface RoomSession {
 }
 
 export type SiteResponse =
-  | { kind: 'base' }
+  | { kind: 'base', location: RoomLocation }
   | { kind: 'room', roomId: string, session: RoomSession | null }
   | { kind: 'none' }
 
@@ -67,6 +70,7 @@ export interface AuthenticationJSON {
 
 export interface CreateRoomRequest {
   name: string
+  location: RoomLocation
 }
 
 export interface CreateRoomResponse {
@@ -109,6 +113,22 @@ export interface AuthFinishResponse {
   wrappedKey: WrappedKey
 }
 
+export interface PasskeysResponse {
+  count: number
+  limit: number
+}
+
+export interface AddPasskeyOptionsResponse {
+  options: CreationOptionsJSON
+  userId: string
+  expiresIn: number
+}
+
+export interface AddPasskeyFinishRequest {
+  credential: RegistrationJSON
+  wrappedKey: WrappedKey
+}
+
 export type ApiErrorCode =
   | 'not_found'
   | 'bad_origin'
@@ -119,6 +139,9 @@ export type ApiErrorCode =
   | 'challenge_expired'
   | 'verification_failed'
   | 'unknown_credential'
+  | 'not_entered'
+  | 'auth_required'
+  | 'passkey_limit'
   | 'unavailable'
 
 export interface ApiErrorBody {

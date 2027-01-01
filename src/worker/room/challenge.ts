@@ -1,7 +1,7 @@
 import { fromBase64Url, randomBytes, toBase64Url } from '../../shared/base64url.ts'
 import { challengeOf } from '../webauthn.ts'
 
-export type Purpose = 'setup' | 'auth'
+export type Purpose = 'setup' | 'auth' | 'add'
 
 export interface Challenge {
   text: string
@@ -9,7 +9,7 @@ export interface Challenge {
   expiresAt: number
 }
 
-const PURPOSES: readonly Purpose[] = ['setup', 'auth']
+const PURPOSES: readonly Purpose[] = ['setup', 'auth', 'add']
 const NONCE_LENGTH = 16
 const PAYLOAD_LENGTH = 1 + 8 + NONCE_LENGTH
 const MAC_LENGTH = 32

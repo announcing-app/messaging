@@ -242,20 +242,17 @@ export class SoftAuthenticator {
     }
   }
 
+  canAnswer(origin: string, options: RequestOptions): boolean {
+    return this.#candidates(this.#resolveRpId(origin, options.rpId), options).length > 0
+  }
+
   async get(origin: string, options: RequestOptions): Promise<AuthenticationResponseJSON> {
     this.#consumeFailure('get')
     const rpId = this.#resolveRpId(origin, options.rpId)
 
-    let candidates = [
-      ...this.#credentials.values(),
-    ].filter(credential => credential.rpId === rpId)
-    if (options.allowCredentials?.length) {
-      const allowed = new Set(options.allowCredentials.map(descriptor => descriptor.id))
-      candidates = candidates.filter(credential => allowed.has(credential.id))
-    }
+    const candidates = this.#candidates(rpId, options)
     if (candidates.length === 0)
       throw new AuthenticatorError('NotAllowedError', 'No matching credential')
-    candidates.sort((a, b) => b.order - a.order)
     const credential = this.select
       ? this.#credentials.get(this.select(candidates).id) ?? candidates[0]!
       : candidates[0]!
@@ -301,6 +298,17 @@ export class SoftAuthenticator {
       },
       clientExtensionResults: extensions,
     }
+  }
+
+  #candidates(rpId: string, options: RequestOptions): StoredCredential[] {
+    let candidates = [
+      ...this.#credentials.values(),
+    ].filter(credential => credential.rpId === rpId)
+    if (options.allowCredentials?.length) {
+      const allowed = new Set(options.allowCredentials.map(descriptor => descriptor.id))
+      candidates = candidates.filter(credential => allowed.has(credential.id))
+    }
+    return candidates.sort((a, b) => b.order - a.order)
   }
 
   #consumeFailure(operation: Operation): void {

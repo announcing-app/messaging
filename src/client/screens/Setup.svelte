@@ -39,7 +39,7 @@
   }
 
   function storeUnsupported(current: SetupOptionsResponse, passkey: CreatedPasskey) {
-    discardPasskey(current, passkey)
+    discardPasskey(current.options.rp.id, passkey)
     created = undefined
     message = m.setup_store_unsupported()
     phase = 'ready'
@@ -77,7 +77,7 @@
     phase = 'working'
     let keyMaterial: ArrayBuffer | undefined
     try {
-      keyMaterial = await readKeyMaterial(current, passkey)
+      keyMaterial = await readKeyMaterial(current.options.rp.id, passkey)
     }
     catch (error) {
       message = passkeyNotice(error, m.error_passkey_cancelled())

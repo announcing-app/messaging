@@ -1,18 +1,22 @@
 import type { Context } from 'hono'
 import type {
+  AddPasskeyOptionsResponse,
   ApiErrorCode,
   AuthFinishResponse,
   AuthOptionsResponse,
   CreateRoomResponse,
+  PasskeysResponse,
   SetupFinishResponse,
   SetupOptionsResponse,
   SiteResponse,
 } from '../shared/api.ts'
+import type { RoomError } from './room/index.ts'
 import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie } from 'hono/cookie'
 import { normalizeRoomName } from '../shared/api.ts'
+import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
 import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
 import { describeDevice } from './device.ts'
@@ -102,8 +106,12 @@ app.use('/api/*', bodyLimit({
 
 app.get('/api/site', async (c) => {
   const site = siteOf(c)
-  if (site.kind === 'base')
-    return c.json<SiteResponse>({ kind: 'base' })
+  if (site.kind === 'base') {
+    return c.json<SiteResponse>({
+      kind: 'base',
+      location: suggestLocation(c.req.raw.cf as IncomingRequestCfProperties | undefined),
+    })
+  }
   const room = await roomOf(c)
   if (!room)
     return c.json<SiteResponse>({ kind: 'none' }, 404)
@@ -117,18 +125,20 @@ app.get('/api/site', async (c) => {
 app.post('/api/rooms', async (c) => {
   if (siteOf(c).kind !== 'base')
     return failure(c, 'not_found', 404)
-  const name = normalizeRoomName((await bodyOf(c))?.name)
-  if (!name)
+  const body = await bodyOf(c)
+  const name = normalizeRoomName(body?.name)
+  const location = body?.location
+  if (!name || !isLocation(location))
     return failure(c, 'bad_request', 400)
 
   for (let attempt = 0; attempt < ROOM_ID_ATTEMPTS; attempt++) {
     const roomId = generateRoomId()
-    const inserted = await c.env.DB.prepare('INSERT INTO rooms (id, created_at) VALUES (?, ?) ON CONFLICT DO NOTHING')
-      .bind(roomId, Date.now())
+    const inserted = await c.env.DB.prepare('INSERT INTO rooms (id, created_at, location) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+      .bind(roomId, Date.now(), location)
       .run()
     if (inserted.meta.changes !== 1)
       continue
-    const created = await c.executionCtx.exports.Room.getByName(roomId).create({ roomId, name })
+    const created = await c.executionCtx.exports.Room.getByName(roomId, { locationHint: location }).create({ roomId, name })
     if (!created.ok)
       continue
     return c.json<CreateRoomResponse>({ roomId, setupToken: created.value.setupToken }, 201)
@@ -210,6 +220,63 @@ app.post('/api/room/auth/finish', async (c) => {
   }
   setPass(c, result.value.passToken)
   return c.json<AuthFinishResponse>({ session: result.value.session, wrappedKey: result.value.wrappedKey })
+})
+
+const MEMBER_ERROR_STATUS = {
+  not_entered: 401,
+  auth_required: 403,
+  passkey_limit: 409,
+} as const
+
+function memberFailure(c: Ctx, error: RoomError) {
+  return failure(c, error === 'room_exists'
+    ? 'unavailable'
+    : error, error in MEMBER_ERROR_STATUS
+    ? MEMBER_ERROR_STATUS[error as keyof typeof MEMBER_ERROR_STATUS]
+    : 400)
+}
+
+app.get('/api/room/passkeys', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.passkeys(passOf(c))
+  if (!result.ok)
+    return memberFailure(c, result.error)
+  return c.json<PasskeysResponse>(result.value)
+})
+
+app.post('/api/room/passkeys/options', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.addPasskeyOptions({
+    passToken: passOf(c),
+    rpId: room.rp.id,
+  })
+  if (!result.ok)
+    return memberFailure(c, result.error)
+  return c.json<AddPasskeyOptionsResponse>({ ...result.value, expiresIn: CHALLENGE_LIFETIME })
+})
+
+app.post('/api/room/passkeys/finish', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const body = await bodyOf(c)
+  const response = parseRegistration(body?.credential)
+  const wrappedKey = parseWrappedKey(body?.wrappedKey)
+  if (!response || !wrappedKey)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.addPasskeyFinish({
+    passToken: passOf(c),
+    rp: room.rp,
+    response,
+    wrappedKey,
+  })
+  if (!result.ok)
+    return memberFailure(c, result.error)
+  return c.json<PasskeysResponse>(result.value)
 })
 
 app.all('/api/*', c => failure(c, 'not_found', 404))

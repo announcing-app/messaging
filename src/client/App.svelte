@@ -12,7 +12,7 @@
     <p class='status' data-testid='loading'>{m.loading()}</p>
   {:then value}
     {#if value.kind === 'base'}
-      <Base />
+      <Base location={value.location} />
     {:else if value.kind === 'room'}
       <Room roomId={value.roomId} session={value.session} />
     {:else}

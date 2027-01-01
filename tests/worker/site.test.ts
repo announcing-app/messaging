@@ -6,7 +6,7 @@ describe('gET /api/site', () => {
     const response = await exports.default.fetch('http://app.localhost/api/site')
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('no-store')
-    expect(await response.json()).toEqual({ kind: 'base' })
+    expect(await response.json()).toEqual({ kind: 'base', location: 'apac' })
   })
 
   it('rejects hosts outside the base domain', async () => {

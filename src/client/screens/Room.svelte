@@ -5,6 +5,7 @@
   import { m } from '../paraglide/messages.js'
   import Enter from './Enter.svelte'
   import Home from './Home.svelte'
+  import Settings from './Settings.svelte'
   import Setup from './Setup.svelte'
 
   const props: { roomId: string, session: RoomSession | null } = $props()
@@ -16,6 +17,7 @@
 
   let session = $state(untrack(() => props.session))
   let unlocked = $state<boolean>()
+  let view = $state<'home' | 'settings'>('home')
 
   function clearSetupLink() {
     if (setupToken)
@@ -42,8 +44,10 @@
 
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
+{:else if session && unlocked && view === 'settings'}
+  <Settings roomId={props.roomId} onBack={() => view = 'home'} />
 {:else if session && unlocked}
-  <Home {session} />
+  <Home {session} onSettings={() => view = 'settings'} />
 {:else if setupToken && !session}
   <Setup roomId={props.roomId} {setupToken} onDone={entered} />
 {:else}

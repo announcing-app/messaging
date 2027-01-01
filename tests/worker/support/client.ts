@@ -1,7 +1,9 @@
 import type {
+  AddPasskeyOptionsResponse,
   AuthFinishResponse,
   AuthOptionsResponse,
   CreateRoomResponse,
+  PasskeysResponse,
   SetupFinishResponse,
   SetupOptionsResponse,
   SiteResponse,
@@ -88,8 +90,8 @@ export class Browser {
   }
 }
 
-export async function createRoom(browser: Browser, name = 'Test room'): Promise<CreateRoomResponse> {
-  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name })
+export async function createRoom(browser: Browser, name = 'Test room', location = 'apac'): Promise<CreateRoomResponse> {
+  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name, location })
   if (reply.status !== 201)
     throw new Error(`Room creation failed with ${reply.status}`)
   return reply.body
@@ -119,4 +121,13 @@ export async function enter(browser: Browser, authenticator: SoftAuthenticator, 
   const options = await browser.post<AuthOptionsResponse>(`${origin}/api/room/auth/options`)
   const credential = await authenticator.get(origin, options.body.options)
   return await browser.post<AuthFinishResponse>(`${origin}/api/room/auth/finish`, { credential })
+}
+
+export async function addPasskey(browser: Browser, authenticator: SoftAuthenticator, roomId: string, wrappedKey: WrappedKey = WRAPPED_KEY): Promise<Reply<PasskeysResponse>> {
+  const origin = roomOrigin(roomId)
+  const options = await browser.post<AddPasskeyOptionsResponse>(`${origin}/api/room/passkeys/options`)
+  if (options.status !== 200)
+    return options as unknown as Reply<PasskeysResponse>
+  const credential = await authenticator.create(origin, options.body.options)
+  return await browser.post<PasskeysResponse>(`${origin}/api/room/passkeys/finish`, { credential, wrappedKey })
 }

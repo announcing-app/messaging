@@ -29,12 +29,8 @@ async function read(response: Response): Promise<unknown> {
   }
 }
 
-export async function post<T>(path: string, body: unknown = {}): Promise<T> {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+async function send<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init)
   const data = await read(response)
   if (!response.ok) {
     const code = typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
@@ -43,4 +39,16 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
     throw new ApiError(response.status, code)
   }
   return data as T
+}
+
+export async function get<T>(path: string): Promise<T> {
+  return await send<T>(path)
+}
+
+export async function post<T>(path: string, body: unknown = {}): Promise<T> {
+  return await send<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }

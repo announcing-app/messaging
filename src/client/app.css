@@ -48,7 +48,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -71,7 +72,17 @@ button:disabled {
   cursor: default;
 }
 
-input[type='text'] {
+button.secondary {
+  width: auto;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border-color: var(--color-border);
+  background: transparent;
+  color: var(--color-accent);
+}
+
+input[type='text'],
+select {
   display: block;
   width: 100%;
   min-height: 3rem;

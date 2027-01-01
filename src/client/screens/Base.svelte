@@ -1,6 +1,9 @@
 <script lang='ts'>
-  import type { CreateRoomResponse } from '../../shared/api.ts'
+  import type { CreateRoomRequest, CreateRoomResponse } from '../../shared/api.ts'
+  import type { RoomLocation } from '../../shared/location.ts'
+  import { untrack } from 'svelte'
   import { normalizeRoomName, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
+  import { LOCATIONS } from '../../shared/location.ts'
   import { post } from '../lib/api.ts'
   import { findRoom } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
@@ -9,8 +12,23 @@
   import { roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
 
+  const props: { location: RoomLocation } = $props()
+
+  const LOCATION_NAMES: Record<RoomLocation, () => string> = {
+    apac: m.location_apac,
+    oc: m.location_oc,
+    wnam: m.location_wnam,
+    enam: m.location_enam,
+    sam: m.location_sam,
+    weur: m.location_weur,
+    eeur: m.location_eeur,
+    me: m.location_me,
+    afr: m.location_afr,
+  }
+
   const available = passkeysAvailable()
   let name = $state('')
+  let region = $state(untrack(() => props.location))
   let busy = $state(false)
   let openMessage = $state<string>()
   let createMessage = $state<string>()
@@ -40,7 +58,8 @@
     createMessage = undefined
     busy = true
     try {
-      const room = await post<CreateRoomResponse>('/api/rooms', { name: validName })
+      const body: CreateRoomRequest = { name: validName, location: region }
+      const room = await post<CreateRoomResponse>('/api/rooms', body)
       location.assign(`${roomUrl(room.roomId, location.hostname)}#setup=${room.setupToken}`)
     }
     catch {
@@ -89,6 +108,13 @@
         bind:value={name}
       />
       <p class='note'>{m.base_create_note()}</p>
+      <label for='room-location'>{m.base_create_location()}</label>
+      <select id='room-location' data-testid='room-location' bind:value={region}>
+        {#each LOCATIONS as option (option)}
+          <option value={option}>{LOCATION_NAMES[option]()}</option>
+        {/each}
+      </select>
+      <p class='note'>{m.base_create_location_note()}</p>
       {#if createMessage}
         <Notice>{createMessage}</Notice>
       {/if}

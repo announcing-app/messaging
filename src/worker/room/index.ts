@@ -1,8 +1,9 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
-import type { CreationOptionsJSON, CredentialDescriptorJSON, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
+import type { CreationOptionsJSON, CredentialDescriptorJSON, PasskeysResponse, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import { DurableObject } from 'cloudflare:workers'
+import { PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { hashToken } from '../tokens.ts'
@@ -20,6 +21,7 @@ export const CHALLENGE_LIFETIME = 10 * MINUTE
 export const PASS_LIMIT = 10
 export const PASS_IDLE_LIFETIME = 400 * DAY
 export const PASS_TOUCH_INTERVAL = HOUR
+export const RECENT_AUTH_LIFETIME = 10 * MINUTE
 
 export type RoomError =
   | 'room_exists'
@@ -28,6 +30,9 @@ export type RoomError =
   | 'challenge_expired'
   | 'verification_failed'
   | 'unknown_credential'
+  | 'not_entered'
+  | 'auth_required'
+  | 'passkey_limit'
 
 export type Result<T> =
   | { ok: true, value: T }
@@ -64,8 +69,11 @@ interface PassRow extends Record<string, SqlStorageValue> {
   id: number
   user_id: string
   admin: number
+  created_at: number
   last_used_at: number
 }
+
+type RegistrationInfo = Awaited<ReturnType<typeof verifyRegistration>>
 
 const ROOM_COLUMNS = 'id, name, challenge_key, setup_user_id'
 
@@ -75,6 +83,30 @@ function ok<T>(value: T): Result<T> {
 
 function fail(error: RoomError): Result<never> {
   return { ok: false, error }
+}
+
+function creationOptions(input: {
+  room: RoomRow
+  userId: string
+  rpId: string
+  challenge: string
+  excludeCredentials: CredentialDescriptorJSON[]
+}): CreationOptionsJSON {
+  return {
+    rp: { id: input.rpId, name: RP_NAME },
+    user: {
+      id: encodeUserHandle({ roomId: input.room.id, userId: input.userId }),
+      name: input.room.name,
+      displayName: input.room.name,
+    },
+    challenge: input.challenge,
+    pubKeyCredParams: [
+      { type: 'public-key', alg: -7 },
+      { type: 'public-key', alg: -257 },
+    ],
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    excludeCredentials: input.excludeCredentials,
+  }
 }
 
 export class Room extends DurableObject<Env> {
@@ -139,21 +171,13 @@ export class Room extends DurableObject<Env> {
     return ok({
       userId,
       roomName: room.name,
-      options: {
-        rp: { id: input.rpId, name: RP_NAME },
-        user: {
-          id: encodeUserHandle({ roomId: room.id, userId }),
-          name: room.name,
-          displayName: room.name,
-        },
+      options: creationOptions({
+        room,
+        userId,
+        rpId: input.rpId,
         challenge: await issueChallenge(room.challenge_key, 'setup', now + CHALLENGE_LIFETIME),
-        pubKeyCredParams: [
-          { type: 'public-key', alg: -7 },
-          { type: 'public-key', alg: -257 },
-        ],
-        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         excludeCredentials: [],
-      },
+      }),
     })
   }
 
@@ -172,7 +196,7 @@ export class Room extends DurableObject<Env> {
     if (!challenge)
       return fail('challenge_expired')
 
-    let info: Awaited<ReturnType<typeof verifyRegistration>>
+    let info: RegistrationInfo
     try {
       info = await verifyRegistration(input.rp, challenge.text, input.response)
     }
@@ -191,23 +215,8 @@ export class Room extends DurableObject<Env> {
         return fail('challenge_expired')
       const userId = room.setup_user_id!
       this.#sql.exec('INSERT INTO users (id, admin, created_at) VALUES (?, 1, ?)', userId, now)
-      this.#sql.exec(
-        `INSERT INTO passkeys (id, user_id, public_key, counter, transports, aaguid, backed_up, wrapped_key, key_version, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        info.credential.id,
-        userId,
-        info.credential.publicKey.slice().buffer,
-        info.credential.counter,
-        JSON.stringify(info.credential.transports ?? []),
-        info.aaguid,
-        info.credentialBackedUp
-          ? 1
-          : 0,
-        input.wrappedKey.data,
-        input.wrappedKey.keyVersion,
-        now,
-        now,
-      )
+      if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
+        throw new Error('The first passkey of a room could not be stored')
       this.#sql.exec('UPDATE room SET setup_token_hash = NULL, setup_user_id = NULL, setup_expires_at = NULL')
       this.#issuePass(passHash, userId, input.device, now)
       return ok({
@@ -305,6 +314,90 @@ export class Room extends DurableObject<Env> {
     })
   }
 
+  async passkeys(passToken: string | undefined): Promise<Result<PasskeysResponse>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    return ok(this.#passkeySummary(pass.user_id))
+  }
+
+  async addPasskeyOptions(input: { passToken: string | undefined, rpId: string }): Promise<Result<{ options: CreationOptionsJSON, userId: string }>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const now = Date.now()
+    const room = this.#room()
+    const member = this.#recentlyAuthenticated(hash, now)
+    if (!room || !member.ok) {
+      return fail(member.ok
+        ? 'not_entered'
+        : member.error)
+    }
+    const userId = member.value.user_id
+    const excludeCredentials = this.#descriptors(userId)
+    if (excludeCredentials.length >= PASSKEY_LIMIT)
+      return fail('passkey_limit')
+    return ok({
+      userId,
+      options: creationOptions({
+        room,
+        userId,
+        rpId: input.rpId,
+        challenge: await issueChallenge(room.challenge_key, 'add', now + CHALLENGE_LIFETIME),
+        excludeCredentials,
+      }),
+    })
+  }
+
+  async addPasskeyFinish(input: {
+    passToken: string | undefined
+    rp: RelyingParty
+    response: RegistrationResponseJSON
+    wrappedKey: WrappedKey
+  }): Promise<Result<PasskeysResponse>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    const room = this.#room()
+    const early = this.#recentlyAuthenticated(hash, Date.now())
+    if (!room || !early.ok) {
+      return fail(early.ok
+        ? 'not_entered'
+        : early.error)
+    }
+    const challenge = await readChallenge(room.challenge_key, input.response.response.clientDataJSON, 'add', Date.now())
+    if (!challenge)
+      return fail('challenge_expired')
+
+    let info: RegistrationInfo
+    try {
+      info = await verifyRegistration(input.rp, challenge.text, input.response)
+    }
+    catch {
+      return fail('verification_failed')
+    }
+
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now()
+      const member = this.#recentlyAuthenticated(hash, now)
+      if (!member.ok)
+        return member
+      const userId = member.value.user_id
+      if (this.#passkeySummary(userId).count >= PASSKEY_LIMIT)
+        return fail('passkey_limit')
+      if (!this.#useChallenge(challenge, now))
+        return fail('challenge_expired')
+      if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
+        return fail('verification_failed')
+      return ok(this.#passkeySummary(userId))
+    })
+  }
+
   #room(): RoomRow | undefined {
     return this.#sql.exec<RoomRow>(`SELECT ${ROOM_COLUMNS} FROM room`).toArray()[0]
   }
@@ -323,7 +416,7 @@ export class Room extends DurableObject<Env> {
 
   #pass(tokenHash: string, now: number): PassRow | undefined {
     const pass = this.#sql.exec<PassRow>(
-      `SELECT passes.id, passes.user_id, passes.last_used_at, users.admin
+      `SELECT passes.id, passes.user_id, passes.created_at, passes.last_used_at, users.admin
        FROM passes JOIN users ON users.id = passes.user_id
        WHERE passes.token_hash = ?`,
       tokenHash,
@@ -335,6 +428,17 @@ export class Room extends DurableObject<Env> {
       return undefined
     }
     return pass
+  }
+
+  #recentlyAuthenticated(tokenHash: string | undefined, now: number): Result<PassRow> {
+    const pass = tokenHash
+      ? this.#pass(tokenHash, now)
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    return now - pass.created_at < RECENT_AUTH_LIFETIME
+      ? ok(pass)
+      : fail('auth_required')
   }
 
   #issuePass(tokenHash: string, userId: string, device: string, now: number): void {
@@ -360,6 +464,32 @@ export class Room extends DurableObject<Env> {
       'SELECT id, user_id, public_key, counter, transports, wrapped_key, key_version FROM passkeys WHERE id = ?',
       id,
     ).toArray()[0]
+  }
+
+  #insertPasskey(userId: string, info: RegistrationInfo, wrappedKey: WrappedKey, now: number): boolean {
+    return this.#sql.exec(
+      `INSERT INTO passkeys (id, user_id, public_key, counter, transports, aaguid, backed_up, wrapped_key, key_version, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING RETURNING id`,
+      info.credential.id,
+      userId,
+      info.credential.publicKey.slice().buffer,
+      info.credential.counter,
+      JSON.stringify(info.credential.transports ?? []),
+      info.aaguid,
+      info.credentialBackedUp
+        ? 1
+        : 0,
+      wrappedKey.data,
+      wrappedKey.keyVersion,
+      now,
+      now,
+    ).toArray().length === 1
+  }
+
+  #passkeySummary(userId: string): PasskeysResponse {
+    const { count } = this.#sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM passkeys WHERE user_id = ?', userId).one()
+    return { count, limit: PASSKEY_LIMIT }
   }
 
   #descriptors(userId: string): CredentialDescriptorJSON[] {

@@ -1,5 +1,6 @@
 import type { Request } from '@playwright/test'
 import { encodeUserHandle, newUserId } from '../../src/shared/handle.ts'
+import { LOCATIONS } from '../../src/shared/location.ts'
 import { randomBytes, toBase64Url } from '../support/authenticator/core/index.ts'
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, forgetKey, horizontalOverflow, openRoom } from './support/flows.ts'
@@ -111,6 +112,29 @@ test.describe('creating a room', () => {
       expect(authenticator.credentials()).toHaveLength(1)
     })
   }
+
+  test('the region is suggested, can be changed, and is sent with the room', async ({ device }) => {
+    const { page } = await device()
+    await page.goto(site.base)
+    const region = page.getByLabel('Region')
+    const suggested = await region.inputValue()
+    expect(LOCATIONS as readonly string[]).toContain(suggested)
+    await expect(region.locator('option')).toHaveCount(LOCATIONS.length)
+    await expect(page.getByTestId('base')).toContainText('not a guarantee')
+    expect(await horizontalOverflow(page)).toBe(0)
+
+    const chosen = suggested === 'weur'
+      ? 'oc'
+      : 'weur'
+    await region.selectOption(chosen)
+    await page.getByLabel('Room name').fill('Far away')
+    const [request] = await Promise.all([
+      page.waitForRequest(candidate => candidate.url().endsWith('/api/rooms')),
+      page.getByTestId('create-room').click(),
+    ])
+    expect(request.postDataJSON()).toEqual({ name: 'Far away', location: chosen })
+    await expect(page.getByTestId('setup')).toHaveAttribute('data-phase', 'ready')
+  })
 
   test('dismissing the passkey prompt leaves the setup ready for another try', async ({ device }) => {
     const { page, authenticator } = await device()
@@ -325,6 +349,141 @@ test.describe('entering a room again', () => {
   })
 })
 
+test.describe('adding a passkey', () => {
+  test('a device from another ecosystem enters through the phone and adds its own passkey', async ({ device }) => {
+    const phone = await device()
+    const room = await openRoom(phone, 'Two devices')
+    const laptop = await device({
+      hybrid: [phone.authenticator],
+    })
+    const posts: Request[] = []
+    laptop.page.on('request', (request) => {
+      if (request.method() === 'POST')
+        posts.push(request)
+    })
+
+    await laptop.page.goto(room.url)
+    await laptop.page.getByTestId('enter-room').click()
+    await expect(laptop.page.getByTestId('home')).toBeVisible()
+    expect(phone.authenticator.operations).toEqual(['create', 'get'])
+    expect(laptop.authenticator.operations).toEqual([])
+
+    await laptop.page.getByTestId('open-settings').click()
+    await expect(laptop.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+    expect(await horizontalOverflow(laptop.page)).toBe(0)
+    await laptop.page.getByTestId('add-passkey').click()
+    await expect(laptop.page.getByTestId('passkey-added')).toBeVisible()
+    await expect(laptop.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 2 of 5')
+    expect(phone.authenticator.operations).toEqual(['create', 'get', 'get'])
+    expect(laptop.authenticator.operations).toEqual(['create'])
+    const [added] = laptop.authenticator.credentials()
+    expect(added).toMatchObject({ rpId: site.rpId, userName: 'Two devices' })
+    expect(added!.userHandle).toBe(phone.authenticator.credentials()[0]!.userHandle)
+
+    const finish = posts.find(request => request.url().endsWith('/api/room/passkeys/finish'))!
+    const body = finish.postDataJSON() as { credential: Record<string, unknown>, wrappedKey: { data: string } }
+    expect(Object.keys(body).sort()).toEqual(['credential', 'wrappedKey'])
+    expect(Object.keys(body.credential.response as object).sort()).toEqual(['attestationObject', 'clientDataJSON', 'transports'])
+    expect(body.wrappedKey.data).toMatch(/^[\w-]{80}$/)
+    expect(posts.every(request => !request.postData()?.includes('prf'))).toBe(true)
+
+    await laptop.page.getByTestId('settings-back').click()
+    await expect(laptop.page.getByTestId('home')).toBeVisible()
+
+    const later = await device({ authenticator: laptop.authenticator })
+    await later.page.goto(room.url)
+    await later.page.getByTestId('enter-room').click()
+    await expect(later.page.getByTestId('home')).toBeVisible()
+    await expect(later.page.getByTestId('room-name')).toHaveText('Two devices')
+    expect(laptop.authenticator.operations).toEqual(['create', 'get'])
+    expect(phone.authenticator.operations).toEqual(['create', 'get', 'get'])
+
+    await later.page.getByTestId('open-settings').click()
+    await expect(later.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 2 of 5')
+  })
+
+  test('a device that already holds the passkey is told so', async ({ device }) => {
+    const phone = await device()
+    await openRoom(phone, 'Same store')
+    await phone.page.getByTestId('open-settings').click()
+    await phone.page.getByTestId('add-passkey').click()
+    await expect(phone.page.getByTestId('notice')).toContainText('already has a passkey for this room')
+    await expect(phone.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+    await expect(phone.page.getByTestId('add-passkey')).toBeEnabled()
+    expect(phone.authenticator.operations).toEqual(['create', 'get'])
+    expect(phone.authenticator.credentials()).toHaveLength(1)
+  })
+
+  test('a store that returns no key material at creation asks once more', async ({ device }) => {
+    const phone = await device()
+    const room = await openRoom(phone, 'Second look')
+    const galaxy = await device({
+      authenticator: { prf: 'get-only' },
+      hybrid: [phone.authenticator],
+    })
+    await galaxy.page.goto(room.url)
+    await galaxy.page.getByTestId('enter-room').click()
+    await galaxy.page.getByTestId('open-settings').click()
+
+    galaxy.authenticator.failNext('NotAllowedError', 'get')
+    await galaxy.page.getByTestId('add-passkey').click()
+    await expect(galaxy.page.getByTestId('settings')).toHaveAttribute('data-phase', 'confirm')
+    await expect(galaxy.page.getByTestId('notice')).toContainText('The passkey was not used')
+    expect(galaxy.authenticator.operations).toEqual(['create'])
+    await expect(galaxy.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+
+    await galaxy.page.getByTestId('confirm-passkey').click()
+    await expect(galaxy.page.getByTestId('passkey-added')).toBeVisible()
+    await expect(galaxy.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 2 of 5')
+    expect(galaxy.authenticator.operations).toEqual(['create', 'get'])
+  })
+
+  test('a store without key material is refused and nothing is registered', async ({ device }) => {
+    const phone = await device()
+    const room = await openRoom(phone, 'Old laptop')
+    const laptop = await device({
+      authenticator: { prf: 'none' },
+      hybrid: [phone.authenticator],
+    })
+    await laptop.page.goto(room.url)
+    await laptop.page.getByTestId('enter-room').click()
+    await laptop.page.getByTestId('open-settings').click()
+    await laptop.page.getByTestId('add-passkey').click()
+    await expect(laptop.page.getByTestId('notice')).toContainText('cannot protect the room\'s encryption key')
+    await expect(laptop.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+
+    laptop.authenticator.prf = 'full'
+    await laptop.page.getByTestId('add-passkey').click()
+    await expect(laptop.page.getByTestId('passkey-added')).toBeVisible()
+    expect(laptop.authenticator.credentials()).toHaveLength(1)
+  })
+
+  test('dismissing either prompt leaves everything as it was', async ({ device }) => {
+    const phone = await device()
+    const room = await openRoom(phone, 'Second thoughts')
+    const laptop = await device({
+      hybrid: [phone.authenticator],
+    })
+    await laptop.page.goto(room.url)
+    await laptop.page.getByTestId('enter-room').click()
+    await laptop.page.getByTestId('open-settings').click()
+
+    phone.authenticator.failNext('NotAllowedError', 'get')
+    await laptop.page.getByTestId('add-passkey').click()
+    await expect(laptop.page.getByTestId('notice')).toContainText('The passkey was not used')
+    expect(laptop.authenticator.operations).toEqual([])
+
+    laptop.authenticator.failNext('NotAllowedError', 'create')
+    await laptop.page.getByTestId('add-passkey').click()
+    await expect(laptop.page.getByTestId('notice')).toContainText('The passkey was not used')
+    expect(laptop.authenticator.credentials()).toHaveLength(0)
+    await expect(laptop.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+
+    await laptop.page.reload()
+    await expect(laptop.page.getByTestId('home')).toBeVisible()
+  })
+})
+
 test.describe('opening a room from the base domain', () => {
   test('the chosen passkey leads to its room', async ({ device }) => {
     const { page, context, authenticator } = await device()
@@ -390,5 +549,18 @@ test.describe('Japanese', () => {
     await expect(page.getByTestId('enter')).toContainText('この Room に入る')
     await page.getByTestId('enter-room').click()
     await expect(page.getByTestId('room-name')).toHaveText('山の会')
+
+    await page.getByTestId('open-settings').click()
+    await expect(page.getByTestId('settings')).toContainText('この端末にパスキーを追加')
+    await expect(page.getByTestId('passkey-count')).toHaveText('登録済みのパスキー: 1 / 5')
+    await page.getByTestId('add-passkey').click()
+    await expect(page.getByTestId('notice')).toContainText('この Room のパスキーが既にあります')
+  })
+
+  test('the region is offered in Japanese', async ({ device }) => {
+    const { page } = await device({ locale: 'ja-JP' })
+    await page.goto(site.base)
+    await expect(page.getByLabel('地域').locator('option[value="apac"]')).toHaveText('アジア太平洋')
+    await expect(page.getByTestId('base')).toContainText('保証ではなく')
   })
 })

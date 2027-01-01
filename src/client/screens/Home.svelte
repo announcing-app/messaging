@@ -2,7 +2,7 @@
   import type { RoomSession } from '../../shared/api.ts'
   import { m } from '../paraglide/messages.js'
 
-  const { session }: { session: RoomSession } = $props()
+  const { session, onSettings }: { session: RoomSession, onSettings: () => void } = $props()
 </script>
 
 <div class='screen' data-testid='home'>
@@ -11,12 +11,14 @@
   {#if session.admin}
     <p data-testid='admin'>{m.home_admin()}</p>
   {/if}
+  <button type='button' class='secondary' data-testid='open-settings' onclick={onSettings}>{m.home_settings()}</button>
 </div>
 
 <style>
   .screen {
     display: grid;
     gap: 0.75rem;
+    justify-items: center;
     text-align: center;
   }
 
