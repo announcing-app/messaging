@@ -12,15 +12,24 @@ export const SOCKETS_PER_MEMBER = 10
 export const SOCKET_PING = 'ping'
 export const SOCKET_PONG = 'pong'
 
-export const CLOSE_NOT_ENTERED = 4401
-export const CLOSE_REPLACED = 4409
+export const CLOSE_CODES = {
+  not_entered: 4401,
+  replaced: 4409,
+  deleted: 4410,
+  moved: 4421,
+} as const
+export type CloseReason = keyof typeof CLOSE_CODES
 
+export const DELETION_NOTICES = ['unjoined', 'idle'] as const
+export type DeletionNotice = typeof DELETION_NOTICES[number]
 export const SYSTEM_KINDS = [
   'joined',
   'left',
   'suspended',
   'admin_added',
   'admin_removed',
+  'renamed',
+  ...DELETION_NOTICES,
 ] as const
 export type SystemKind = typeof SYSTEM_KINDS[number]
 export type ContentKind = 'text' | 'image'
@@ -54,7 +63,6 @@ export interface ChatMember {
 }
 
 export type RejectReason = 'invalid' | 'duplicate' | 'storage_full'
-export type CloseReason = 'not_entered' | 'replaced'
 
 export type ClientFrame =
   | { t: 'send', id: string, body: string, preview?: string }
@@ -66,6 +74,7 @@ export type ServerFrame =
   | {
     t: 'hello'
     userId: string
+    roomName: string
     rev: number
     reset: boolean
     messages: ChatMessage[]
@@ -78,11 +87,16 @@ export type ServerFrame =
   | { t: 'history', before: number, messages: ChatMessage[], more: boolean }
   | { t: 'read', seq: number }
   | { t: 'members', members: ChatMember[] }
+  | { t: 'room', name: string }
   | { t: 'rejected', id: string, reason: RejectReason }
   | { t: 'closed', reason: CloseReason }
 
 export function isContent(kind: string): kind is ContentKind {
   return kind === 'text' || kind === 'image'
+}
+
+export function isDeletionNotice(kind: string): kind is DeletionNotice {
+  return (DELETION_NOTICES as readonly string[]).includes(kind)
 }
 
 export function isMessageId(value: unknown): value is string {

@@ -66,10 +66,11 @@ export function insertMessage(sql: SqlStorage, input: { id: string, sender: stri
     input.now,
     nextRev(sql),
   ).one()
+  sql.exec('UPDATE users SET wrote_at = ? WHERE id = ? AND wrote_at IS NULL', input.now, input.sender)
   return toMessage(row)
 }
 
-export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: SystemKind, target: string, now: number }): ChatMessage {
+export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: SystemKind, target: string | null, now: number }): ChatMessage {
   const row = sql.exec<MessageRow>(
     `INSERT INTO messages (id, kind, body, target, sent_at, rev) VALUES (?, ?, '', ?, ?, ?) RETURNING ${COLUMNS}`,
     input.id,
