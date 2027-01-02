@@ -6,6 +6,9 @@ export interface Timeline {
   rev: number
 }
 
+const LONG = 200
+const KEPT = 100
+
 type Hello = Extract<ServerFrame, { t: 'hello' }>
 type History = Extract<ServerFrame, { t: 'history' }>
 
@@ -48,6 +51,18 @@ export function applyHistory(timeline: Timeline, history: History): Timeline {
       ...timeline.messages,
     ],
     more: history.more,
+    rev: timeline.rev,
+  }
+}
+
+export function isLong(timeline: Timeline): boolean {
+  return timeline.messages.length > LONG
+}
+
+export function latestOf(timeline: Timeline): Timeline {
+  return {
+    messages: timeline.messages.slice(-KEPT),
+    more: timeline.more || timeline.messages.length > KEPT,
     rev: timeline.rev,
   }
 }

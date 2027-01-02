@@ -3,8 +3,10 @@ import type { ImageInfo } from '../crypto/image.ts'
 import type { MessageBinding } from '../crypto/message.ts'
 import { SEALED_IMAGE_MAX_SIZE, SEALED_OVERHEAD, SEALED_THUMBNAIL_MAX_SIZE } from '../../shared/images.ts'
 import { openImage, sealImage, sealImageInfo } from '../crypto/image.ts'
+import { sealPreview } from '../crypto/preview.ts'
 import { get, getBytes, postForm } from './api.ts'
 import { loadMasterKey } from './keystore.ts'
+import { safeImage } from './safe-image.ts'
 
 const IMAGE_SIDE = 2048
 const THUMBNAIL_SIDE = 480
@@ -32,6 +34,7 @@ export interface PreparedImage {
 
 export interface SealedImage {
   body: string
+  preview: string
   image: Bytes
   thumbnail: Bytes
 }
@@ -116,9 +119,10 @@ async function bytesOf(blob: Blob): Promise<Bytes> {
   return new Uint8Array(await blob.arrayBuffer())
 }
 
-export async function sealPrepared(key: CryptoKey, binding: MessageBinding, prepared: PreparedImage): Promise<SealedImage> {
+export async function sealPrepared(key: CryptoKey, binding: MessageBinding, prepared: PreparedImage, at: number): Promise<SealedImage> {
   return {
-    body: await sealImageInfo(key, binding, prepared.info),
+    body: await sealImageInfo(key, binding, { image: prepared.info, at }),
+    preview: await sealPreview(key, binding, { text: '', at }),
     image: await sealImage(key, 'image', binding, await bytesOf(prepared.image)),
     thumbnail: await sealImage(key, 'thumbnail', binding, await bytesOf(prepared.thumbnail)),
   }
@@ -128,6 +132,7 @@ export async function sendImage(id: string, sealed: SealedImage): Promise<void> 
   const form = new FormData()
   form.set('id', id)
   form.set('body', sealed.body)
+  form.set('preview', sealed.preview)
   form.set('thumbnail', new Blob([sealed.thumbnail]))
   form.set('image', new Blob([sealed.image]))
   await postForm(IMAGES_PATH, form, AbortSignal.timeout(UPLOAD_TIMEOUT))
@@ -141,11 +146,14 @@ export async function fetchImages(before?: number): Promise<ImagesResponse> {
 
 export async function openPicture(roomId: string, purpose: 'image' | 'thumbnail', picture: Picture): Promise<Blob> {
   const { id, sender, type } = picture
-  const stored = await loadMasterKey()
-  if (!stored)
+  const key = await loadMasterKey(roomId)
+  if (!key)
     throw new Error('The room key is not on this device')
   const sealed = await getBytes(purpose === 'image'
     ? `${IMAGES_PATH}/${id}`
     : `${IMAGES_PATH}/${id}/thumbnail`)
-  return new Blob([await openImage(stored.key, purpose, { roomId, sender, id }, sealed)], { type })
+  const image = await openImage(key, purpose, { roomId, sender, id }, sealed)
+  return await safeImage(image, type, purpose === 'image'
+    ? IMAGE_SIDE
+    : THUMBNAIL_SIDE)
 }

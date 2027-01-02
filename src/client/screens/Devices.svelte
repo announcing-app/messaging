@@ -6,7 +6,7 @@
   const { passes, busy, onRevoke }: {
     passes: PassSummary[]
     busy: boolean
-    onRevoke: (passId: number) => void
+    onRevoke: (pass: PassSummary) => void
   } = $props()
 </script>
 
@@ -27,9 +27,15 @@
             })}</span>
           </span>
         </div>
-        {#if !pass.current}
-          <button type='button' class='secondary' data-testid='sign-out-device' disabled={busy} onclick={() => onRevoke(pass.id)}>{m.device_sign_out()}</button>
-        {/if}
+        <button
+          type='button'
+          class='secondary'
+          data-testid={pass.current
+            ? 'sign-out-here'
+            : 'sign-out-device'}
+          disabled={busy}
+          onclick={() => onRevoke(pass)}
+        >{m.device_sign_out()}</button>
       </li>
     {/each}
   </ul>

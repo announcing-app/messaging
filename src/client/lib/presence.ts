@@ -10,19 +10,23 @@ const INPUTS = [
 
 export interface Presence {
   present: () => boolean
+  untouchedFor: () => number
   stop: () => void
 }
 
 export function watchPresence(onReturn: () => void): Presence {
   let lastInput = Date.now()
+  let lastTouch = lastInput
 
   function present() {
     return document.visibilityState === 'visible' && Date.now() - lastInput < IDLE_AFTER
   }
 
-  function noticed() {
+  function noticed({ type }: Event) {
     const before = present()
     lastInput = Date.now()
+    if (type !== 'visibilitychange')
+      lastTouch = lastInput
     if (!before && present())
       onReturn()
   }
@@ -33,6 +37,7 @@ export function watchPresence(onReturn: () => void): Presence {
 
   return {
     present,
+    untouchedFor: () => Date.now() - lastTouch,
     stop() {
       for (const type of INPUTS)
         window.removeEventListener(type, noticed)

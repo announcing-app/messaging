@@ -4,29 +4,30 @@ export interface TextPart {
 }
 
 const URL_PATTERN = /https?:\/\/[\w!#$%&()*+,\-./:;=?@[\\\]^`{|}~]+/g
-const TRAILING = /[.,!?;:(]+$/
-const PAIRS: [string, string][] = [
-  ['(', ')'],
-  ['[', ']'],
-  ['{', '}'],
-]
-
-function count(text: string, character: string): number {
-  return text.split(character).length - 1
-}
+const TRAILING = '.,!?;:('
+const PAIRS: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
+const CLOSING = Object.values(PAIRS)
 
 function trim(candidate: string): string {
-  let url = candidate
-  for (;;) {
-    const before = url
-    url = url.replace(TRAILING, '')
-    for (const [open, close] of PAIRS) {
-      if (url.endsWith(close) && count(url, close) > count(url, open))
-        url = url.slice(0, -1)
-    }
-    if (url === before)
-      return url
+  const unmatched = new Map<string, number>()
+  function count(character: string, step: 1 | -1) {
+    const close = PAIRS[character]
+    if (close !== undefined)
+      unmatched.set(close, (unmatched.get(close) ?? 0) - step)
+    else if (CLOSING.includes(character))
+      unmatched.set(character, (unmatched.get(character) ?? 0) + step)
   }
+  for (const character of candidate)
+    count(character, 1)
+  let end = candidate.length
+  while (end > 0) {
+    const last = candidate[end - 1]!
+    if (!TRAILING.includes(last) && (unmatched.get(last) ?? 0) <= 0)
+      break
+    count(last, -1)
+    end--
+  }
+  return candidate.slice(0, end)
 }
 
 function hrefOf(url: string): string | undefined {

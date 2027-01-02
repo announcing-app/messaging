@@ -1,19 +1,22 @@
 <script lang='ts'>
-  import type { RoomSession } from '../../shared/api.ts'
+  import type { LegalLinks, RoomSession } from '../../shared/api.ts'
   import type { CloseReason } from '../../shared/chat.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { speakFor } from '../lib/api.ts'
+  import { speakAs, speakFor, wasRefused } from '../lib/api.ts'
   import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
-  import { readInviteSecret } from '../lib/invites.ts'
-  import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
+  import { peekInvite, readInviteSecret } from '../lib/invites.ts'
+  import { clearMasterKey, loadMasterKey, saveRoomName } from '../lib/keystore.ts'
+  import { fullName, openNames } from '../lib/names.ts'
   import { forgetNotifications, resumeNotifications } from '../lib/notifications.ts'
+  import { fetchProfile } from '../lib/profile.ts'
   import { Thumbnails } from '../lib/thumbnails.ts'
   import { m } from '../paraglide/messages.js'
   import Admin from './Admin.svelte'
   import Chat from './Chat.svelte'
+  import Clash from './Clash.svelte'
   import Enter from './Enter.svelte'
   import Images from './Images.svelte'
   import Join from './Join.svelte'
@@ -21,7 +24,7 @@
   import Settings from './Settings.svelte'
   import Setup from './Setup.svelte'
 
-  const props: { roomId: string, session: RoomSession | null } = $props()
+  const props: { roomId: string, session: RoomSession | null, legal: LegalLinks } = $props()
 
   untrack(() => speakFor(props.roomId, () => location.reload()))
 
@@ -36,6 +39,9 @@
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
   let farewell = $state<'left' | 'deleted'>()
+  let unsure = $state(false)
+  let clash = $state<{ name: string | undefined }>()
+  let keepLink = false
   let notifications = $state<NotificationState>()
   let showSteps = $state(false)
   let memberChanges = $state(0)
@@ -54,9 +60,15 @@
 
   function opened() {
     unlocked = true
-    clearSetupLink()
-    if (session)
+    unsure = false
+    clash = undefined
+    if (!keepLink)
+      clearSetupLink()
+    if (session) {
+      speakAs(session.userId)
       renamePasskeys(props.roomId, session.userId, session.roomName)
+      saveRoomName(session.roomName).catch((error: unknown) => console.error(error))
+    }
     resumeNotifications().then(value => notifications = value).catch((error: unknown) => console.error(error))
   }
 
@@ -70,8 +82,28 @@
     thumbnails.clear()
     notifications = undefined
     session = null
+    speakAs(undefined)
     unlocked = false
+    clash = undefined
     view = 'home'
+  }
+
+  async function signedOut() {
+    await clearMasterKey().catch(() => {})
+    forget()
+  }
+
+  function withoutLink() {
+    history.replaceState(null, '', location.pathname)
+    location.reload()
+  }
+
+  function stay() {
+    clash = undefined
+    if (unlocked)
+      opened()
+    else
+      clearSetupLink()
   }
 
   function followLink() {
@@ -104,6 +136,30 @@
       return
     session = { ...session, roomName }
     renamePasskeys(props.roomId, session.userId, roomName)
+    saveRoomName(roomName).catch((error: unknown) => console.error(error))
+  }
+
+  async function ownName(userId: string): Promise<string | undefined> {
+    const key = await loadMasterKey(props.roomId, userId)
+    return key && fullName(await openNames(key, props.roomId, {
+      userId,
+      ...await fetchProfile(),
+    }))
+  }
+
+  async function lookForClash() {
+    if (!session || !inviteSecret)
+      return
+    try {
+      await peekInvite(inviteSecret)
+    }
+    catch (error) {
+      keepLink = !wasRefused(error)
+      return
+    }
+    clash = {
+      name: await ownName(session.userId).catch(() => undefined),
+    }
   }
 
   async function ended(reason: CloseReason) {
@@ -129,12 +185,14 @@
         await clearMasterKey()
         await forgetNotifications()
       }
-      unlocked = await loadMasterKey() !== undefined
+      const key = await loadMasterKey(props.roomId, session?.userId)
+      await lookForClash()
+      unlocked = key !== undefined
     }
     catch {
       unlocked = false
     }
-    if (session && unlocked)
+    if (session && unlocked && clash === undefined)
       opened()
   })
 
@@ -152,16 +210,20 @@
 
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
+{:else if session && clash}
+  <Clash name={clash.name} onStay={stay} onSignedOut={signedOut} />
 {:else if session && unlocked}
   {#if view === 'settings'}
     <Settings
       roomId={props.roomId}
       userId={session.userId}
+      legal={props.legal}
       {notifications}
       {showSteps}
       onNotifications={value => notifications = value}
       onBack={() => view = 'home'}
       onLeft={() => part('left')}
+      onSignedOut={signedOut}
     />
   {:else if view === 'admin' && session.admin}
     <Admin
@@ -197,21 +259,24 @@
     {/snippet}
   </Chat>
 {:else if farewell === 'left'}
-  <p data-testid='left'>{m.left_body()}</p>
+  <h1 data-testid='left'>{m.left_body()}</h1>
 {:else if farewell === 'deleted'}
-  <p data-testid='deleted'>{m.deleted_body()}</p>
-{:else if inviteSecret && !session}
-  <Join roomId={props.roomId} secret={inviteSecret} onDone={entered} />
-{:else if setupToken && !session}
-  <Setup roomId={props.roomId} {setupToken} onDone={entered} />
+  <h1 data-testid='deleted'>{m.deleted_body()}</h1>
+{:else if inviteSecret && !session && !unsure}
+  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} onUnsure={() => unsure = true} onUsed={withoutLink} />
+{:else if setupToken && !session && !unsure}
+  <Setup roomId={props.roomId} {setupToken} onDone={entered} onUnsure={() => unsure = true} onUsed={withoutLink} />
 {:else}
-  <Enter roomId={props.roomId} {session} onSession={value => session = value} onDone={entered} />
+  <Enter roomId={props.roomId} {session} {unsure} onSession={value => session = value} onDone={entered} onAgain={() => unsure = false} />
 {/if}
 
 <style>
+  h1,
   p {
     margin: 0;
     color: var(--color-text-muted);
+    font-size: 1rem;
+    font-weight: normal;
     text-align: center;
   }
 </style>

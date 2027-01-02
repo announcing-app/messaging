@@ -1,20 +1,23 @@
 <script lang='ts'>
   import type { RoomSession, SetupOptionsResponse } from '../../shared/api.ts'
-  import type { Prepared } from '../lib/entry.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onMount } from 'svelte'
+  import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName } from '../../shared/api.ts'
   import { NOTICE_PERIOD, QUIET_PERIOD } from '../../shared/lifetime.ts'
-  import { ApiError } from '../lib/api.ts'
-  import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
+  import { ApiError, wasRefused } from '../lib/api.ts'
+  import { discardPasskey, finishSetup, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
-  import { passkeysAvailable } from '../lib/passkey.ts'
+  import { createPasskey, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Notice from './Notice.svelte'
+  import UsedLink from './UsedLink.svelte'
 
-  const { roomId, setupToken, onDone }: {
+  const { roomId, setupToken, onDone, onUnsure, onUsed }: {
     roomId: string
     setupToken: string
     onDone: (session: RoomSession) => void
+    onUnsure: () => void
+    onUsed: () => void
   } = $props()
 
   type Phase = 'loading' | 'ready' | 'working' | 'confirm' | 'unavailable'
@@ -25,7 +28,9 @@
   let phase = $state<Phase>('loading')
   let message = $state<string>()
   let roomName = $state<string>()
-  let setup: Prepared<SetupOptionsResponse> | undefined
+  let name = $state('')
+  let chosenName = ''
+  let setup: SetupOptionsResponse | undefined
   let created: CreatedPasskey | undefined
 
   function failed(error: unknown) {
@@ -41,19 +46,17 @@
     phase = 'ready'
   }
 
-  function storeUnsupported(current: SetupOptionsResponse, passkey: CreatedPasskey) {
-    discardPasskey(current.options.rp.id, passkey)
+  function storeUnsupported(passkey: CreatedPasskey) {
+    discardPasskey(passkey)
     created = undefined
     message = m.setup_store_unsupported()
     phase = 'ready'
   }
 
   async function prepare(): Promise<SetupOptionsResponse> {
-    if (!isFresh(setup)) {
-      setup = await prepareSetup(setupToken)
-      roomName = setup.value.roomName
-    }
-    return setup.value
+    setup = await prepareSetup(setupToken)
+    roomName = setup.roomName
+    return setup
   }
 
   async function finish(current: SetupOptionsResponse, passkey: CreatedPasskey, keyMaterial: ArrayBuffer) {
@@ -64,9 +67,15 @@
         setup: current,
         created: passkey,
         keyMaterial,
+        name: chosenName,
       }))
     }
     catch (error) {
+      if (!wasRefused(error)) {
+        onUnsure()
+        return
+      }
+      discardPasskey(passkey)
       failed(error)
     }
   }
@@ -74,13 +83,13 @@
   async function confirm() {
     if (!setup || !created)
       return
-    const current = setup.value
+    const current = setup
     const passkey = created
     message = undefined
     phase = 'working'
     let keyMaterial: ArrayBuffer | undefined
     try {
-      keyMaterial = await readKeyMaterial(current.options.rp.id, passkey)
+      keyMaterial = await readKeyMaterial(passkey)
     }
     catch (error) {
       message = passkeyNotice(error, m.error_passkey_cancelled())
@@ -88,30 +97,35 @@
       return
     }
     if (!keyMaterial)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     await finish(current, passkey, keyMaterial)
   }
 
-  async function start() {
+  async function start(event: SubmitEvent) {
+    event.preventDefault()
+    if (phase !== 'ready' || !available)
+      return
+    const normalized = normalizeMemberName(name)
+    if (!normalized) {
+      message = m.setup_name_invalid({ max: MEMBER_NAME_MAX_LENGTH })
+      return
+    }
+    chosenName = normalized
     message = undefined
     phase = 'working'
     let current: SetupOptionsResponse
     let passkey: CreatedPasskey
     try {
       current = await prepare()
-      passkey = await createCreatorPasskey(current)
+      passkey = await createPasskey(current.options, { roomId, userId: current.userId })
     }
     catch (error) {
-      const keep = !(error instanceof ApiError)
-      const kept = setup
       failed(error)
-      if (keep)
-        setup = kept
       return
     }
     created = passkey
     if (!passkey.prfEnabled)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     if (passkey.prf)
       return await finish(current, passkey, passkey.prf)
     await confirm()
@@ -130,38 +144,56 @@
 
 <div class='screen' data-testid='setup' data-phase={phase}>
   {#if phase === 'unavailable'}
-    <Notice>{m.setup_unavailable()}</Notice>
+    <UsedLink reason={m.setup_unavailable()} onEnter={onUsed} />
   {:else}
     <header>
       {#if roomName}
         <p class='room' data-testid='room-name'>{roomName}</p>
       {/if}
-      <h1>{m.setup_title()}</h1>
+      <h1>{m.setup_room_title()}</h1>
     </header>
     {#if phase === 'confirm'}
       <p>{m.setup_confirm_body()}</p>
-    {:else}
-      <p>{m.setup_body()}</p>
-      <p>{m.setup_warning()}</p>
-      <p>{m.setup_unjoined({ days: UNJOINED_DAYS })}</p>
-    {/if}
-    {#if !available}
-      <Notice>{m.error_passkeys_missing()}</Notice>
-    {:else if message}
-      <Notice>{message}</Notice>
-    {/if}
-    {#if phase === 'confirm'}
+      {#if message}
+        <Notice>{message}</Notice>
+      {/if}
       <button type='button' data-testid='confirm-passkey' onclick={confirm}>{m.setup_confirm_button()}</button>
     {:else}
-      <button type='button' data-testid='create-passkey' disabled={phase !== 'ready' || !available} onclick={start}>{m.setup_button()}</button>
+      <form onsubmit={start}>
+        <label>
+          <span>{m.setup_name_label()}</span>
+          <input spellcheck='false' writingsuggestions='false' type='text' bind:value={name} data-testid='own-name' autocomplete='name' enterkeyhint='done' required />
+        </label>
+        <p class='note'>{m.setup_name_note()}</p>
+        <p>{m.setup_body()}</p>
+        <p>{m.setup_warning()}</p>
+        <p>{m.setup_unjoined({ days: UNJOINED_DAYS })}</p>
+        {#if !available}
+          <Notice>{m.error_passkeys_missing()}</Notice>
+        {:else if message}
+          <Notice>{message}</Notice>
+        {/if}
+        <button type='submit' data-testid='create-passkey' disabled={phase !== 'ready' || !available}>{m.setup_button()}</button>
+      </form>
     {/if}
   {/if}
 </div>
 
 <style>
-  .screen {
+  .screen,
+  form {
     display: grid;
     gap: 1rem;
+  }
+
+  label {
+    display: grid;
+    gap: 0.375rem;
+    font-weight: 600;
+  }
+
+  .note {
+    font-size: 0.875rem;
   }
 
   h1 {

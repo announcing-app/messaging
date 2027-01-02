@@ -1,6 +1,9 @@
 import type { IconResponse, ProfileRequest, ProfileResponse } from '../../shared/api.ts'
+import type { ProfileBinding } from '../crypto/profile.ts'
 import { ICON_SIZE } from '../../shared/api.ts'
+import { openIcon } from '../crypto/profile.ts'
 import { get, post } from './api.ts'
+import { safeImage } from './safe-image.ts'
 
 const ICON_PIXELS = 128
 const QUALITIES = [0.85, 0.7, 0.5, 0.3]
@@ -43,6 +46,6 @@ export async function makeIcon(file: Blob): Promise<Uint8Array<ArrayBuffer>> {
   }
 }
 
-export function iconUrl(image: Uint8Array<ArrayBuffer>): string {
-  return URL.createObjectURL(new Blob([image], { type: 'image/jpeg' }))
+export async function openPortrait(key: CryptoKey, binding: ProfileBinding, sealed: string): Promise<Blob> {
+  return await safeImage(await openIcon(key, binding, sealed), 'image/jpeg', ICON_PIXELS)
 }

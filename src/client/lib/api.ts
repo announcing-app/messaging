@@ -18,19 +18,28 @@ export class ApiError extends Error {
 
 interface Speaker {
   roomId: string
+  member: string | undefined
   onMoved: () => void
 }
 
 let speaker: Speaker | undefined
 
 export function speakFor(roomId: string, onMoved: () => void): void {
-  speaker = { roomId, onMoved }
+  speaker = { roomId, member: undefined, onMoved }
+}
+
+export function speakAs(member: string | undefined): void {
+  if (speaker)
+    speaker.member = member
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
-  if (speaker)
+  if (speaker) {
     headers.set('X-Room', speaker.roomId)
+    if (speaker.member !== undefined)
+      headers.set('X-Member', speaker.member)
+  }
   const response = await fetch(path, { ...init, headers })
   if (response.ok)
     return response
@@ -39,6 +48,14 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     throw error
   speaker.onMoved()
   return await new Promise(() => {})
+}
+
+export function wasRefused(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status < 500
+}
+
+export function refusedForGood(error: unknown): boolean {
+  return wasRefused(error) && error.code !== 'slow_down'
 }
 
 export function errorCode(error: unknown): ApiErrorCode | undefined {
