@@ -1,10 +1,9 @@
-import type { AdminState } from '../../src/shared/api.ts'
+import type { AdminState, SiteResponse } from '../../src/shared/api.ts'
 import type { OperatorCommand, OperatorResult, RoomReport } from '../../src/shared/operator.ts'
-import { createScheduledController, runInDurableObject } from 'cloudflare:test'
+import { runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMMAND_LIFETIME, NO_SUCH_ROOM } from '../../src/shared/operator.ts'
-import worker from '../../src/worker/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -15,9 +14,11 @@ import {
   invite,
   messageId,
   newImage,
+  NO_LINKS,
   openRoom,
   operate,
   roomOrigin,
+  runSchedule,
   sealedBody,
   sealedBytes,
   sendImage,
@@ -74,6 +75,7 @@ describe('the commands of the operator', () => {
         roomsPerAddress: 10,
         challenge: false,
         alerts: false,
+        legal: NO_LINKS,
       },
     })
   })
@@ -92,7 +94,7 @@ describe('the commands of the operator', () => {
       createdAt: expect.any(Number) as number,
       ready: true,
       members: { active: 2, invited: 1, suspended: 0 },
-      storage: { used: 88, capacity: 50_000_000, expands: true },
+      storage: { used: 488, capacity: 50_000_000, expands: true },
       lastWrittenAt: writtenAt,
       next: { act: 'notify', at: writtenAt + 184 * DAY },
     })
@@ -127,11 +129,11 @@ describe('the commands of the operator', () => {
     await write(guest.browser, roomId)
     expect(await operate({ do: 'capacity', room: roomId, capacity: 1_000_000 })).toEqual({
       ok: true,
-      value: { used: 176, capacity: 1_000_000, expands: false },
+      value: { used: 776, capacity: 1_000_000, expands: false },
     })
-    expect(await storage()).toEqual({ used: 176, capacity: 1_000_000, expands: false })
+    expect(await storage()).toEqual({ used: 776, capacity: 1_000_000, expands: false })
     const large = newImage({
-      image: sealedBytes(999_000),
+      image: sealedBytes(998_000),
     })
     expect((await sendImage(owner, roomId, large)).body.error).toBeUndefined()
     expect((await sendImage(owner, roomId, newImage())).body.error).toBe('storage_full')
@@ -169,6 +171,42 @@ describe('the commands of the operator', () => {
       error: expect.stringContaining('did not accept') as string,
     })
     expect(await operate({ do: 'alerts', url: null })).toEqual({ ok: true, value: null })
+  })
+
+  it('link to the terms of use and the privacy policy, everywhere at once', async () => {
+    const { owner, roomId } = await room()
+    const shown = async () => [
+      (await owner.get<SiteResponse>(`${BASE_ORIGIN}/api/site`)).body,
+      (await owner.site(roomId)).body,
+      (await new Browser().site(roomId)).body,
+    ].map(site => 'legal' in site && site.legal)
+    const both = { terms: 'https://example.org/terms', privacy: 'https://example.org/privacy' }
+    expect(await operate({ do: 'legal', links: both })).toEqual({ ok: true, value: null })
+    expect(await shown()).toEqual([both, both, both])
+    expect(await operate({ do: 'status' })).toMatchObject({
+      value: { legal: both },
+    })
+
+    for (const terms of [
+      'http://example.org/',
+      'javascript:alert(1)',
+      '',
+      7 as unknown as string,
+    ]) {
+      expect((await operate({
+        do: 'legal',
+        links: { terms, privacy: null },
+      })).ok, String(terms)).toBe(false)
+    }
+    expect((await operate('{"do":"legal"}')).ok).toBe(false)
+    expect((await operate('{"do":"legal","links":{"terms":"https://example.org/"}}')).ok).toBe(false)
+    expect(await shown()).toEqual([both, both, both])
+
+    const one = { terms: null, privacy: both.privacy }
+    await operate({ do: 'legal', links: one })
+    expect(await shown()).toEqual([one, one, one])
+    await operate({ do: 'legal', links: NO_LINKS })
+    expect(await shown()).toEqual([NO_LINKS, NO_LINKS, NO_LINKS])
   })
 
   it('refuse what they do not understand', async () => {
@@ -306,9 +344,7 @@ describe('running the commands', () => {
   it('leaves nothing behind after a day', async () => {
     await request('old', { do: 'status' }, Date.now() - 2 * DAY)
     await request('new', { do: 'status' })
-    await worker.scheduled(createScheduledController({
-      scheduledTime: new Date(),
-    }), env)
+    await runSchedule()
     const { results } = await env.DB.prepare(`SELECT id FROM operations WHERE id IN ('old', 'new')`).all()
     expect(results).toEqual([
       { id: 'new' },

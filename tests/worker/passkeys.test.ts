@@ -151,7 +151,7 @@ describe('adding a passkey', () => {
     const offered = await options(browser, room.roomId)
     const credential = await new SoftAuthenticator().create(origin, offered.body.options)
     expect((await finish(credential)).status).toBe(200)
-    const replayed = await finish(credential)
+    const replayed = await finish(await new SoftAuthenticator().create(origin, offered.body.options))
     expect(replayed.status).toBe(400)
     expect(replayed.body).toEqual({ error: 'challenge_expired' })
 

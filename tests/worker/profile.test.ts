@@ -174,17 +174,41 @@ describe('a profile', () => {
       status: 401,
       body: { error: 'not_entered' },
     })
+  })
+
+  it('stays with what a member wrote when they leave, and is taken away when an admin suspends them', async () => {
+    const { owner, member, roomId, save, icon } = await room()
+    const other = await addMember(owner, roomId)
+    for (const { browser } of [member, other])
+      expect((await save(browser, { displayName: NAME, icon: ICON })).status).toBe(200)
+    expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(200)
+    expect((await other.browser.post(`${roomOrigin(roomId)}/api/room/leave`)).status).toBe(200)
+
     expect(await icon(owner, member.userId)).toMatchObject({
+      status: 404,
+      body: { error: 'not_found' },
+    })
+    expect(await icon(owner, other.userId)).toMatchObject({
       status: 200,
       body: { version: 1, icon: ICON },
     })
     const socket = await connect(owner, roomId)
-    expect((await socket.expect('hello')).members[1]).toMatchObject({
-      userId: member.userId,
-      displayName: NAME,
-      icon: 1,
-      status: 'suspended',
-    })
+    const { members } = await socket.expect('hello')
+    expect(members).toMatchObject([
+      {},
+      {
+        userId: member.userId,
+        displayName: null,
+        icon: null,
+        status: 'suspended',
+      },
+      {
+        userId: other.userId,
+        displayName: NAME,
+        icon: 1,
+        status: 'suspended',
+      },
+    ])
     socket.close()
   })
 })

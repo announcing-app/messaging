@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { isValidRoomId } from '../../src/shared/subdomain.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
-import { BASE_ORIGIN, Browser, createRoom, enter, openRoom, roomOrigin, setUp, WRAPPED_KEY } from './support/client.ts'
+import { BASE_ORIGIN, Browser, createRoom, enter, NO_LINKS, openRoom, roomOrigin, SEALED_NAME, setUp, WRAPPED_KEY } from './support/client.ts'
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
@@ -34,7 +34,12 @@ describe('creating a room', () => {
 
     const site = await browser.site(room.roomId)
     expect(site.status).toBe(200)
-    expect(site.body).toEqual({ kind: 'room', roomId: room.roomId, session: null })
+    expect(site.body).toEqual({
+      kind: 'room',
+      roomId: room.roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
 
     const options = await browser.post<SetupOptionsResponse>(`${roomOrigin(room.roomId)}/api/room/setup/options`, { setupToken: room.setupToken })
     expect(options.body.roomName).toBe('Family chat')
@@ -161,6 +166,7 @@ describe('setting up a room', () => {
       setupToken: room.setupToken,
       credential,
       wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
     })
     expect(finished.status).toBe(200)
     const session = { userId: options.body.userId, admin: true, roomName: 'Climbing club' }
@@ -168,7 +174,12 @@ describe('setting up a room', () => {
     expect(finished.setCookie).toHaveLength(1)
     expect(finished.setCookie[0]).toMatch(/^__Host-pass=[\w-]{43}; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Strict$/)
 
-    expect((await browser.site(room.roomId)).body).toEqual({ kind: 'room', roomId: room.roomId, session })
+    expect((await browser.site(room.roomId)).body).toEqual({
+      kind: 'room',
+      roomId: room.roomId,
+      session,
+      legal: NO_LINKS,
+    })
   })
 
   it('stores only a hash of the entry pass', async () => {
@@ -228,6 +239,7 @@ describe('setting up a room', () => {
       setupToken: room.setupToken,
       credential,
       wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
     })
     expect(finish.status).toBe(403)
     expect(finish.body).toEqual({ error: 'setup_unavailable' })
@@ -246,7 +258,12 @@ describe('setting up a room', () => {
     expect(second.body.options.challenge).not.toBe(first.body.options.challenge)
     const credential = await authenticator.create(origin, second.body.options)
     expect(authenticator.credentials()).toHaveLength(1)
-    const finished = await browser.post(`${origin}/api/room/setup/finish`, { setupToken: room.setupToken, credential, wrappedKey: WRAPPED_KEY })
+    const finished = await browser.post(`${origin}/api/room/setup/finish`, {
+      setupToken: room.setupToken,
+      credential,
+      wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
+    })
     expect(finished.status).toBe(200)
   })
 
@@ -267,7 +284,12 @@ describe('setting up a room', () => {
     const origin = roomOrigin(room.roomId)
     const options = await browser.post<SetupOptionsResponse>(`${origin}/api/room/setup/options`, { setupToken: room.setupToken })
     const credential = await new SoftAuthenticator().create(roomOrigin('w3e5r7t9'), options.body.options)
-    const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, { setupToken: room.setupToken, credential, wrappedKey: WRAPPED_KEY })
+    const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, {
+      setupToken: room.setupToken,
+      credential,
+      wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
+    })
     expect(reply.status).toBe(400)
     expect(reply.body).toEqual({ error: 'verification_failed' })
     expect((await browser.site(room.roomId)).body).toMatchObject({ session: null })
@@ -283,6 +305,7 @@ describe('setting up a room', () => {
       setupToken: room.setupToken,
       credential,
       wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
     })
 
     const stale = await browser.post<SetupOptionsResponse>(`${origin}/api/room/setup/options`, { setupToken: room.setupToken })
@@ -318,11 +341,16 @@ describe('setting up a room', () => {
     const own = await browser.post<SetupOptionsResponse>(`${origin}/api/room/setup/options`, { setupToken: first.setupToken })
     const foreign = await browser.post<SetupOptionsResponse>(`${roomOrigin(second.roomId)}/api/room/setup/options`, { setupToken: second.setupToken })
     const credential = await authenticator.create(origin, { ...own.body.options, challenge: foreign.body.options.challenge })
-    const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, { setupToken: first.setupToken, credential, wrappedKey: WRAPPED_KEY })
+    const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, {
+      setupToken: first.setupToken,
+      credential,
+      wrappedKey: WRAPPED_KEY,
+      name: SEALED_NAME,
+    })
     expect(reply.body).toEqual({ error: 'challenge_expired' })
   })
 
-  it('refuses a malformed wrapped key', async () => {
+  it('refuses a malformed wrapped key or name', async () => {
     const browser = new Browser()
     const room = await createRoom(browser)
     const origin = roomOrigin(room.roomId)
@@ -337,7 +365,27 @@ describe('setting up a room', () => {
         data: '+'.repeat(80),
       },
     ]) {
-      const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, { setupToken: room.setupToken, credential, wrappedKey })
+      const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, {
+        setupToken: room.setupToken,
+        credential,
+        wrappedKey,
+        name: SEALED_NAME,
+      })
+      expect(reply.status).toBe(400)
+      expect(reply.body).toEqual({ error: 'bad_request' })
+    }
+    for (const name of [
+      undefined,
+      '',
+      'Hanako',
+      `${SEALED_NAME}s`,
+    ]) {
+      const reply = await browser.post<ApiErrorBody>(`${origin}/api/room/setup/finish`, {
+        setupToken: room.setupToken,
+        credential,
+        wrappedKey: WRAPPED_KEY,
+        name,
+      })
       expect(reply.status).toBe(400)
       expect(reply.body).toEqual({ error: 'bad_request' })
     }

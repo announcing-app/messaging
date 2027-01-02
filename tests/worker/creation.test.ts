@@ -1,11 +1,9 @@
 import type { ApiErrorBody, CreateRoomResponse, SiteResponse } from '../../src/shared/api.ts'
-import { createScheduledController } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { networksOf } from '../../src/worker/address.ts'
-import worker from '../../src/worker/index.ts'
 import { Room } from '../../src/worker/room/index.ts'
-import { BASE_ORIGIN, Browser, issueCode, operate } from './support/client.ts'
+import { BASE_ORIGIN, Browser, issueCode, operate, runSchedule } from './support/client.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 const MORNING = Date.UTC(2027, 3, 1, 6)
@@ -46,12 +44,6 @@ function create(address?: string, extra: object = {}) {
 
 async function rows(table: string): Promise<number> {
   return await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<number>('n') ?? 0
-}
-
-async function tidy(now: number): Promise<void> {
-  await worker.scheduled(createScheduledController({
-    scheduledTime: new Date(now),
-  }), env)
 }
 
 function terms() {
@@ -103,9 +95,9 @@ describe('creating rooms from one network', () => {
     expect(dump).not.toMatch(/203\.0\.113|2001:db8/)
     expect(await rows('creation_addresses')).toBe(3)
 
-    await tidy(MORNING + 1000)
+    await runSchedule(MORNING + 1000)
     expect(await rows('creation_addresses')).toBe(3)
-    await tidy(MORNING + DAY)
+    await runSchedule(MORNING + DAY)
     expect(await rows('creation_days')).toBe(0)
     expect(await rows('creation_addresses')).toBe(0)
   })

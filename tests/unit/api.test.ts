@@ -18,14 +18,17 @@ describe('room name', () => {
     expect(normalizeRoomName('x'.repeat(41))).toBeUndefined()
   })
 
-  it('keeps emoji sequences', () => {
+  it('keeps emoji, also those that this runtime does not know yet', () => {
     expect(normalizeRoomName('👨‍👩‍👧 family')).toBe('👨‍👩‍👧 family')
+    expect(normalizeRoomName('\u{1FBFF}')).toBe('\u{1FBFF}')
   })
 
   it('rejects empty names, control characters and direction overrides', () => {
     for (const name of [
       '',
       ' \t ',
+      '\u200B\uFEFF',
+      '\u3164\u2800',
       'a\u0000b',
       'a\u0007b',
       'a\u202Eb',

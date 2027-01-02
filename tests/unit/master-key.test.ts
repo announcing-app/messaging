@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { createMasterKey, PRF_SALT, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../../src/client/crypto/master.ts'
+import { createMasterKey, importMasterKey, PRF_SALT, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../../src/client/crypto/master.ts'
 import { fromBase64Url, randomBytes, toBase64Url } from '../../src/shared/base64url.ts'
 
 const binding = { roomId: 'k7m2p9xq', userId: 'AAECAwQFBgcICQoLDA0ODw' }
@@ -99,6 +99,14 @@ describe('master key wrapping', () => {
   it('refuses passkey output of an unexpected length', async () => {
     await expect(createMasterKey(new Uint8Array(16), binding)).rejects.toThrow(/length/)
     await expect(createMasterKey(new Uint8Array(64), binding)).rejects.toThrow(/length/)
+  })
+
+  it('refuses secrets that were overwritten after their use', async () => {
+    const zeros = new Uint8Array(32)
+    await expect(wrapMasterKey(zeros, prf, binding)).rejects.toThrow(/overwritten/)
+    await expect(wrapMasterKey(raw, zeros, binding)).rejects.toThrow(/overwritten/)
+    await expect(createMasterKey(zeros.buffer, binding)).rejects.toThrow(/overwritten/)
+    await expect(importMasterKey(zeros)).rejects.toThrow(/overwritten/)
   })
 
   it('uses HKDF-SHA-256 and AES-256-GCM in the documented layout', async () => {

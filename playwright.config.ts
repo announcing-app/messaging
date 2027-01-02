@@ -4,9 +4,10 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { defineConfig, devices } from '@playwright/test'
 import { LOCAL_DATABASE_ID } from './src/shared/local.ts'
-import { LOCAL_PORT, site } from './tests/e2e/support/site.ts'
+import { DEPLOYED, LOCAL_PORT, site } from './tests/e2e/support/site.ts'
 
 const ci = Boolean(process.env.CI)
+const oneOfSeveral = Boolean(process.env.E2E_BUILT)
 
 function localStateDir(): string {
   process.env.LOCAL_STATE_DIR ??= mkdtempSync(join(tmpdir(), 'messaging-e2e-'))
@@ -18,8 +19,12 @@ function localServer() {
   return {
     command: [
       `pnpm exec cf d1 migrations apply ${LOCAL_DATABASE_ID} --local --persist-to "${stateDir}"`,
-      'pnpm exec vite build --mode e2e',
-      'pnpm exec vite preview',
+      ...oneOfSeveral
+        ? [`pnpm exec vite preview --port ${LOCAL_PORT} --bypass-lock`]
+        : [
+            'pnpm exec vite build --mode e2e',
+            `pnpm exec vite preview --port ${LOCAL_PORT}`,
+          ],
     ].join(' && '),
     url: `http://127.0.0.1:${LOCAL_PORT}/`,
     reuseExistingServer: false,
@@ -31,6 +36,9 @@ export default defineConfig({
   testDir: './tests/e2e',
   globalSetup: './tests/e2e/support/setup.ts',
   fullyParallel: true,
+  grep: site.external && !process.env.E2E_ALL
+    ? new RegExp(DEPLOYED.tag)
+    : undefined,
   forbidOnly: ci,
   retries: ci
     ? 1

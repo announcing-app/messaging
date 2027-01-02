@@ -1,9 +1,9 @@
 import { expect, test } from './support/fixtures.ts'
 import { horizontalOverflow } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 test.describe('pages', () => {
-  test('the base domain shows the base page', async ({ page }) => {
+  test('the base domain shows the base page', DEPLOYED, async ({ page }) => {
     await page.goto(site.base)
     await expect(page.getByTestId('base')).toBeVisible()
     await expect(page.getByTestId('base')).toContainText('Private group chat')
@@ -12,12 +12,12 @@ test.describe('pages', () => {
     await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   })
 
-  test('a subdomain without a room shows nothing', async ({ page }) => {
+  test('a subdomain without a room shows nothing', DEPLOYED, async ({ page }) => {
     await page.goto(site.room('k7m2p9xq'))
     await expect(page.getByTestId('not-found')).toBeVisible()
   })
 
-  test('two subdomains are separate sites', async ({ page }) => {
+  test('two subdomains are separate sites', DEPLOYED, async ({ page }) => {
     await page.goto(site.room('k7m2p9xq'))
     await page.evaluate(() => localStorage.setItem('marker', 'first room'))
     await page.goto(site.room('w3e5r7t9'))
@@ -25,8 +25,34 @@ test.describe('pages', () => {
     expect(await page.evaluate(() => localStorage.getItem('marker'))).toBeNull()
   })
 
-  test('a deep link still loads the app', async ({ page }) => {
+  test('a deep link still loads the app', DEPLOYED, async ({ page }) => {
     await page.goto(`${site.base}/some/deep/link`)
+    await expect(page.getByTestId('base')).toBeVisible()
+  })
+
+  test('a page that could not be loaded says why, and can be loaded again', async ({ page }) => {
+    const trouble = page.getByTestId('load-failed')
+    await page.route('**/api/site', route => route.abort())
+    await page.goto(site.base)
+    await expect(trouble).toHaveText('Could not load this page. Check your connection and try again.')
+    await page.unroute('**/api/site')
+    await page.route('**/api/site', route => route.fulfill({
+      status: 503,
+      json: { error: 'unavailable' },
+    }))
+    await page.getByTestId('load-again').click()
+    await expect(trouble).toHaveText('This service is not available right now. Try again later.')
+    await page.unroute('**/api/site')
+    await page.getByTestId('load-again').click()
+    await expect(page.getByTestId('base')).toBeVisible()
+  })
+
+  test('a page that could not be loaded loads by itself once the connection is back', async ({ page }) => {
+    await page.route('**/api/site', route => route.abort())
+    await page.goto(site.base)
+    await expect(page.getByTestId('load-failed')).toBeVisible()
+    await page.unroute('**/api/site')
+    await page.evaluate(() => dispatchEvent(new Event('online')))
     await expect(page.getByTestId('base')).toBeVisible()
   })
 
@@ -84,7 +110,7 @@ test.describe('pages', () => {
     })
   })
 
-  test('a host below a room is not a site', async ({ page }) => {
+  test('a host below a room is not a site', DEPLOYED, async ({ page }) => {
     test.skip(site.external, 'needs a wildcard for a second level of subdomains')
     await page.goto(site.room('deeper.k7m2p9xq'))
     await expect(page.getByTestId('not-found')).toBeVisible()

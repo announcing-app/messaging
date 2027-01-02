@@ -4,7 +4,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NOTICE_PERIOD, QUIET_PERIOD } from '../../src/shared/lifetime.ts'
-import { ERASE_RETRY } from '../../src/worker/room/index.ts'
+import { ERASE_RETRY, INVITE_LIFETIME } from '../../src/worker/room/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import { SoftPushService } from '../support/push/core.ts'
 import {
@@ -15,8 +15,10 @@ import {
   connect,
   createRoom,
   enter,
+  invite,
   messageId,
   newImage,
+  NO_LINKS,
   openRoom,
   roomOrigin,
   sealedBody,
@@ -448,7 +450,12 @@ describe('an admin who deletes the room', () => {
     expect(await tables()).not.toEqual([])
 
     await evictDurableObject(stub)
-    expect((await guest.browser.site(roomId)).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await guest.browser.site(roomId)).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
     expect((await guest.browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/auth/options`)).body.error).toBe('room_not_found')
     expect(await alarmAt()).toBe(now + ERASE_RETRY)
     await tick(now + ERASE_RETRY)
@@ -457,13 +464,38 @@ describe('an admin who deletes the room', () => {
   })
 })
 
+describe('an invitation that expired', () => {
+  it('takes its copy of the key with it', async () => {
+    const start = Date.now()
+    const { owner, authenticator, roomId, stub, tick, alarmAt } = await opened(start)
+    const guest = await addMember(owner, roomId)
+    await write(guest.browser, roomId)
+    setClock(start + DAY)
+    await enter(owner, authenticator, roomId)
+    const { userId } = await invite(owner, roomId)
+    const invites = () => runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec<{ user_id: string }>('SELECT user_id FROM invites').toArray().map(row => row.user_id))
+    await tick(start + 2 * DAY)
+    expect(await alarmAt()).toBe(start + DAY + INVITE_LIFETIME)
+    await tick(start + DAY + INVITE_LIFETIME - 1)
+    expect(await invites()).toEqual([userId])
+    await tick(start + DAY + INVITE_LIFETIME)
+    expect(await invites()).toEqual([])
+    expect(await alarmAt()).toBe(start + QUIET_PERIOD.idle)
+  })
+})
+
 describe('the object of a room', () => {
   it('stores nothing until the room is created', async () => {
     const { stub, tables, alarmAt } = watch('k7m2p9xq')
     expect(await stub.schemaVersion()).toBe(0)
-    expect(await stub.session('t'.repeat(43))).toEqual({ session: null, renew: false })
-    expect(await stub.authOptions({ passToken: undefined, rpId: 'app.localhost' })).toEqual({ ok: false, error: 'room_not_found' })
-    expect(await stub.adminState('t'.repeat(43))).toEqual({ ok: false, error: 'not_entered' })
+    const claim = {
+      hash: 't'.repeat(43),
+      member: undefined,
+    }
+    expect(await stub.session(claim)).toEqual({ session: null, renew: false })
+    expect(await stub.authOptions({ claim, rpId: 'app.localhost' })).toEqual({ ok: false, error: 'room_not_found' })
+    expect(await stub.adminState(claim)).toEqual({ ok: false, error: 'not_entered' })
     expect(await stub.invitePeek('i'.repeat(43))).toEqual({ ok: false, error: 'invite_unavailable' })
     await runDurableObjectAlarm(stub)
     expect(await tables()).toEqual([])
@@ -493,28 +525,5 @@ describe('the object of a room', () => {
     const late = await connect(owner, roomId)
     expect(await late.expect('closed')).toEqual({ t: 'closed', reason: 'moved' })
     expect(await late.closed).toBe(4421)
-  })
-
-  it('takes over a room that the version before the rules made', async () => {
-    const start = Date.now()
-    const { owner, roomId, stub, alarmAt } = await opened(start)
-    const guest = await addMember(owner, roomId)
-    await write(guest.browser, roomId)
-    await runInDurableObject(stub, async (_, state) => {
-      const { sql, kv } = state.storage
-      sql.exec('ALTER TABLE users DROP COLUMN wrote_at')
-      for (const column of ['capacity_fixed', 'closed_at', 'alias'])
-        sql.exec(`ALTER TABLE room DROP COLUMN ${column}`)
-      kv.put('schema_version', 10)
-      await state.storage.deleteAlarm()
-    })
-    await evictDurableObject(stub)
-    expect((await owner.site(roomId)).body).toMatchObject({
-      session: { admin: true },
-    })
-    expect(await alarmAt()).toBe(start + QUIET_PERIOD.idle)
-    const writers = await runInDurableObject(stub, (_, state) =>
-      state.storage.sql.exec<{ id: string }>('SELECT id FROM users WHERE wrote_at IS NOT NULL').toArray().map(row => row.id))
-    expect(writers).toEqual([guest.userId])
   })
 })
