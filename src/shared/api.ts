@@ -1,4 +1,5 @@
 import type { StorageUse } from './images.ts'
+import type { PlannedDeletion } from './lifetime.ts'
 import type { RoomLocation } from './location.ts'
 
 export const ROOM_NAME_MAX_LENGTH = 40
@@ -21,10 +22,20 @@ export interface RoomSession {
   roomName: string
 }
 
+export interface CreationTerms {
+  code: boolean
+  challenge: string | null
+}
+
 export type SiteResponse =
-  | { kind: 'base', location: RoomLocation }
+  | { kind: 'base', location: RoomLocation, creation: CreationTerms }
   | { kind: 'room', roomId: string, session: RoomSession | null }
+  | { kind: 'moved', origin: string }
   | { kind: 'none' }
+
+export interface RoomAddressResponse {
+  origin: string
+}
 
 export interface WrappedKey {
   keyVersion: number
@@ -81,6 +92,8 @@ export interface AuthenticationJSON {
 export interface CreateRoomRequest {
   name: string
   location: RoomLocation
+  code?: string
+  challenge?: string
 }
 
 export interface CreateRoomResponse {
@@ -174,11 +187,17 @@ export interface AdminMember {
 
 export interface AdminState {
   userId: string
+  roomName: string
   passphrase: string | null
   joiningPaused: boolean
   members: AdminMember[]
   memberLimit: number
   storage: StorageUse
+  deletion: PlannedDeletion | null
+}
+
+export interface RenameRoomRequest {
+  name: string
 }
 
 export interface RenameMemberRequest {
@@ -269,6 +288,7 @@ export type ApiErrorCode =
   | 'bad_request'
   | 'too_large'
   | 'room_not_found'
+  | 'moved'
   | 'setup_unavailable'
   | 'challenge_expired'
   | 'verification_failed'
@@ -286,6 +306,11 @@ export type ApiErrorCode =
   | 'duplicate'
   | 'storage_full'
   | 'push_expired'
+  | 'code_required'
+  | 'code_invalid'
+  | 'challenge_failed'
+  | 'address_limit'
+  | 'day_limit'
   | 'unavailable'
 
 export interface ApiErrorBody {

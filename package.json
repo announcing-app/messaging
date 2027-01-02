@@ -17,6 +17,7 @@
     "e2e:install": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install --only-shell chromium",
     "gen": "CF_SEND_TELEMETRY=false cf workers types && paraglide-js compile --project ./project.inlang --outdir ./src/client/paraglide --strategy localStorage preferredLanguage baseLocale",
     "lint": "eslint .",
+    "operator": "node scripts/operator.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.sw.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json"
