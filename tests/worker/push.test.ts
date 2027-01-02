@@ -1,5 +1,6 @@
 import type { ApiErrorBody } from '../../src/shared/api.ts'
 import type { PushKeyResponse, PushMessage } from '../../src/shared/push.ts'
+import type { SoftSubscription } from '../support/push/core.ts'
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -33,6 +34,28 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+function insertDevices(sql: SqlStorage, userId: string, origin: string, subscriptions: SoftSubscription[]): void {
+  for (const [index, { endpoint, p256dh, auth }] of subscriptions.entries()) {
+    const { id } = sql.exec<{ id: number }>(
+      'INSERT INTO passes (token_hash, user_id, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+      `hash ${index}`,
+      userId,
+      'ios/safari',
+      Date.now(),
+      Date.now(),
+    ).one()
+    sql.exec(
+      'INSERT INTO push_subscriptions (pass_id, endpoint, p256dh, auth, origin, fallback, notified_seq) VALUES (?, ?, ?, ?, ?, ?, 0)',
+      id,
+      endpoint,
+      p256dh,
+      auth,
+      origin,
+      'New message',
+    )
+  }
+}
+
 async function room(name = 'Lunch') {
   const service = new SoftPushService()
   const requests = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => service.handle(new Request(input as string, init as RequestInit)))
@@ -47,6 +70,7 @@ async function room(name = 'Lunch') {
   const stub = exports.Room.getByName(roomId)
   const inRoom = <T>(action: (sql: SqlStorage) => T) =>
     runInDurableObject(stub, (_, state) => action(state.storage.sql))
+  const publicKey = async (browser = owner) => (await browser.get<PushKeyResponse>(`${origin}/api/room/push`)).body.publicKey
   const save = (browser: Browser, subscription: unknown, fallback = 'New message') =>
     browser.post<ApiErrorBody>(`${origin}/api/room/push`, { ...subscription as object, fallback })
   return {
@@ -61,9 +85,9 @@ async function room(name = 'Lunch') {
     inRoom,
     save,
     alarm: () => runDurableObjectAlarm(stub),
+    publicKey,
     subscribe: async (browser: Browser, fallback?: string) => {
-      const { publicKey } = (await browser.get<PushKeyResponse>(`${origin}/api/room/push`)).body
-      const subscription = await service.subscribe(publicKey)
+      const subscription = await service.subscribe(await publicKey(browser))
       expect((await save(browser, subscription, fallback)).status).toBe(200)
       return subscription
     },
@@ -287,6 +311,75 @@ describe('a push service that does not take the message', () => {
     expect(requests).toHaveBeenCalledTimes(2)
   })
 
+  it('does not cost the device what it missed, once it has subscribed anew', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+    })
+    const { service, owner, member, subscribe, write, alarm, requests, pushes } = await room()
+    const old = await subscribe(owner)
+    service.answer(old.endpoint, { status: 410 })
+    const missed = await write(member.browser)
+    await alarm()
+    await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(1))
+    const renewed = await subscribe(owner)
+    vi.setSystemTime(Date.now() + 3000)
+    await alarm()
+    expect(pushes(renewed.endpoint).map(push => push.notification.data.id)).toEqual([missed.id])
+  })
+
+  it('starts counting anew once the message was read elsewhere', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+    })
+    const { service, owner, member, roomId, subscribe, write, alarm, requests, inRoom } = await room()
+    const { endpoint } = await subscribe(owner)
+    const state = () => inRoom(sql => sql.exec<{ attempts: number, retry_at: number | null }>('SELECT attempts, retry_at FROM push_subscriptions').one())
+    service.answer(endpoint, ...Array.from({ length: PUSH_RETRY_DELAYS.length }, () => ({ status: 503 })))
+    const { seq } = await write(member.browser)
+    await vi.waitFor(async () => expect((await state()).attempts).toBe(1))
+    for (let i = 1; i < PUSH_RETRY_DELAYS.length; i++) {
+      vi.setSystemTime((await state()).retry_at!)
+      await alarm()
+    }
+    expect(await state()).toMatchObject({ attempts: PUSH_RETRY_DELAYS.length })
+
+    const laptop = await connect(owner, roomId)
+    await laptop.expect('hello')
+    laptop.send({ t: 'read', seq })
+    const other = await connect(owner, roomId)
+    expect((await other.expect('hello')).unread).toBe(0)
+    vi.setSystemTime((await state()).retry_at!)
+    await alarm()
+    expect(requests).toHaveBeenCalledTimes(PUSH_RETRY_DELAYS.length)
+    expect(await state()).toEqual({ attempts: 0, retry_at: null })
+    laptop.close()
+    other.close()
+  })
+
+  it('does not keep the devices of the other services waiting when it hangs', async () => {
+    const { service, owner, ownerId, member, origin, publicKey, subscribe, write, inRoom, requests } = await room()
+    await subscribe(owner)
+    const stuck = new SoftPushService('https://web.push.apple.com')
+    const last = await service.subscribe(await publicKey())
+    const phones = await Promise.all(Array.from({ length: 6 }, () => stuck.subscribe('key')))
+    await inRoom(sql => insertDevices(sql, ownerId, origin, [
+      ...phones,
+      last,
+    ]))
+    let ended = 0
+    requests.mockImplementation(async (input, init) => {
+      if (!String(input).startsWith('https://web.push.apple.com'))
+        return await service.handle(new Request(input as string, init as RequestInit))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      ended++
+      throw new TypeError('Network connection lost')
+    })
+    await write(member.browser)
+    await vi.waitFor(() => expect(service.received(last.endpoint)).toHaveLength(1))
+    expect(ended).toBe(0)
+    await vi.waitFor(() => expect(ended).toBe(6))
+  })
+
   it('is tried again with growing pauses, and then left alone until the next message', async () => {
     vi.useFakeTimers({
       toFake: ['Date'],
@@ -343,31 +436,11 @@ describe('a push service that does not take the message', () => {
   })
 
   it('does not hold up the other devices, however many there are', async () => {
-    const { service, owner, ownerId, member, origin, subscribe, write, inRoom, requests } = await room()
+    const { service, owner, ownerId, member, origin, publicKey, subscribe, write, inRoom, requests } = await room()
     const first = await subscribe(owner)
-    const publicKey = await inRoom(sql => sql.exec<{ push_public_key: string }>('SELECT push_public_key FROM room').one().push_public_key)
-    const more = await Promise.all(Array.from({ length: PUSH_BATCH + 5 }, () => service.subscribe(publicKey)))
-    await inRoom((sql) => {
-      for (const [index, { endpoint, p256dh, auth }] of more.entries()) {
-        const { id } = sql.exec<{ id: number }>(
-          'INSERT INTO passes (token_hash, user_id, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
-          `hash ${index}`,
-          ownerId,
-          'ios/safari',
-          Date.now(),
-          Date.now(),
-        ).one()
-        sql.exec(
-          'INSERT INTO push_subscriptions (pass_id, endpoint, p256dh, auth, origin, fallback, notified_seq) VALUES (?, ?, ?, ?, ?, ?, 0)',
-          id,
-          endpoint,
-          p256dh,
-          auth,
-          origin,
-          'New message',
-        )
-      }
-    })
+    const key = await publicKey()
+    const more = await Promise.all(Array.from({ length: PUSH_BATCH + 5 }, () => service.subscribe(key)))
+    await inRoom(sql => insertDevices(sql, ownerId, origin, more))
     service.answer(first.endpoint, { status: 500 })
     await write(member.browser)
     await vi.waitFor(() => {

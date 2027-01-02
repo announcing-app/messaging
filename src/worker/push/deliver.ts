@@ -3,7 +3,7 @@ import { fromBase64Url, utf8 } from '../../shared/base64url.ts'
 import { encryptPush } from './encrypt.ts'
 
 export const PUSH_PADDED_SIZE = 3000
-export const PUSH_TIMEOUT = 10_000
+export const PUSH_TIMEOUT = 5000
 export const PUSH_TTL = 3 * 24 * 60 * 60
 
 const TOPIC = 'messages'

@@ -30,33 +30,58 @@ test.describe('pages', () => {
     await expect(page.getByTestId('base')).toBeVisible()
   })
 
-  test('the app loads by itself once its files are there, when they were not at first', async ({ page }) => {
-    let missing = 2
-    await page.route(/\/assets\/.*\.js$/, async (route) => {
-      if (missing-- > 0)
-        await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Messaging</title>' })
-      else
-        await route.continue()
-    })
-    await page.goto(site.base)
-    await expect(page.getByTestId('base')).toBeVisible({ timeout: 10_000 })
-    expect(missing).toBe(-1)
-    await expect.poll(() => page.evaluate(() => sessionStorage.length)).toBe(0)
-  })
+  test.describe('when a file of the app is not there', () => {
+    const PAGE = { status: 200, contentType: 'text/html', body: '<!doctype html><title>Messaging</title>' }
+    const MINUTE = 60_000
 
-  test('the app does not reload for ever when a file stays away', async ({ page }) => {
-    await page.clock.install()
-    let loads = 0
-    page.on('load', () => loads++)
-    await page.route(/\/assets\/.*\.css$/, route => route.fulfill({ status: 200, contentType: 'text/html', body: '' }))
-    await page.goto(site.base)
-    for (const expected of [2, 3, 4]) {
-      await page.clock.runFor(10_000)
-      await expect.poll(() => loads).toBe(expected)
-    }
-    await page.clock.runFor(60_000)
-    await expect(page.getByTestId('base')).toBeVisible()
-    expect(loads).toBe(4)
+    test('the app loads by itself once it is', async ({ page }) => {
+      await page.clock.install()
+      let missing = 2
+      await page.route(/\/assets\/.*\.js$/, route => missing-- > 0
+        ? route.fulfill(PAGE)
+        : route.continue())
+      await page.goto(site.base)
+      await page.clock.runFor(1000)
+      await expect.poll(() => missing).toBe(0)
+      await page.waitForLoadState('load')
+      await expect(page.getByTestId('base')).toHaveCount(0)
+      await page.clock.runFor(3000)
+      await expect(page.getByTestId('base')).toBeVisible()
+      expect(await page.evaluate(() => sessionStorage.length)).toBe(1)
+      await page.clock.runFor(MINUTE)
+      expect(await page.evaluate(() => sessionStorage.length)).toBe(0)
+    })
+
+    test('the app stops reloading after three attempts', async ({ page }) => {
+      await page.clock.install()
+      let loads = 0
+      page.on('load', () => loads++)
+      await page.route(/\/assets\/.*\.css$/, route => route.fulfill(PAGE))
+      await page.goto(site.base)
+      for (const expected of [2, 3, 4]) {
+        await page.clock.runFor(10_000)
+        await expect.poll(() => loads).toBe(expected)
+      }
+      await page.clock.runFor(2 * MINUTE)
+      await expect(page.getByTestId('base')).toBeVisible()
+      expect(loads).toBe(4)
+    })
+
+    test('nothing reloads because of a script from elsewhere', async ({ page }) => {
+      await page.clock.install()
+      let loads = 0
+      page.on('load', () => loads++)
+      await page.goto(site.base)
+      await page.evaluate(() => new Promise((resolve) => {
+        const script = document.createElement('script')
+        script.onerror = resolve
+        script.src = 'https://blocked.invalid/beacon.js'
+        document.head.append(script)
+      }))
+      await page.clock.runFor(MINUTE)
+      await expect(page.getByTestId('base')).toBeVisible()
+      expect(loads).toBe(1)
+    })
   })
 
   test('a host below a room is not a site', async ({ page }) => {

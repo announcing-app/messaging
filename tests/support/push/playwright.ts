@@ -106,6 +106,13 @@ export class PushDevice {
     await this.#worker!.evaluate(dispatchPush, notification)
   }
 
+  async blockKeyStore(): Promise<void> {
+    await this.#ready
+    await this.#worker!.evaluate(() => {
+      IDBFactory.prototype.open = () => ({}) as IDBOpenDBRequest
+    })
+  }
+
   async press(): Promise<string[]> {
     await this.#ready
     return await this.#worker!.evaluate(pressNotification)

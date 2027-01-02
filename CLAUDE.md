@@ -93,14 +93,15 @@ The `verify` skill explains how to read failures.
 ## Notifications and the home screen
 
 - A push subscription belongs to the entry pass it was made with and is deleted with it, so everything that ends a pass also ends its notifications.
-- After a message, the `Room` object sets its alarm, and the alarm sends one push to each device, about the newest unread message. What is waiting is derived from `users.read_seq` and `push_subscriptions.notified_seq`; there is no list to keep in step. A member with an open socket first gets `READ_GRACE` to read the message. The alarm is shared: whatever else uses it later must take part in choosing the next wake-up in `#sendPushes`.
+- After a message, the `Room` object sets its alarm, and the alarm sends one push to each device, about the newest unread message. What is waiting is derived from `users.read_seq` and `push_subscriptions.notified_seq`; there is no list to keep in step. A member with an open socket first gets `READ_GRACE` to read the message. The page marks messages as read only while somebody is there: it is visible and had input in the last two minutes (`src/client/lib/presence.ts`). The alarm is shared: whatever else uses it later must take part in choosing the next wake-up in `#sendPushes`.
 - The sender's browser seals the preview and sends it along with the message. The `previews` table keeps it only until every device has been told.
 - The push is encrypted for the device (`src/worker/push/encrypt.ts`, RFC 8291) and padded, so that every push has the same size. Each room has its own VAPID key. The signed token is stored and reused for hours, because Apple asks senders not to renew it more than once an hour.
 - The payload is a declarative push message with `mutable: true`. Safari hands it to the service worker as `event.notification`, accepts only a replacement that has `navigate`, and shows the message's own `body` (a fixed text chosen by the subscribing browser) if the service worker fails. Other browsers hand over the same JSON as `event.data`.
+- The service worker shows the fixed text when it cannot open the preview, or not within three seconds. WebKit bug 283793 reports that `indexedDB`, which holds the key, is missing on iOS when a push wakes the service worker in the background. Nothing in the tests can show whether that still happens.
 - `PUSH_HOSTS` in `cloudflare.config.ts` lists the push services the Worker may send to. A subscription anywhere else is refused, so that a member cannot make the Worker call an address of their choice.
 - The service worker is registered when a member turns notifications on and unregistered when they turn them off or are no longer in the room. Registered means on. It has no `fetch` handler and caches nothing.
 - The manifest comes from the Worker (`/api/room/manifest`), because it contains the room name. Only members get it, and the page links to it only after entering.
-- `public/recover.js` reloads the page when its script or stylesheet was not available. Right after a deployment, a location that does not have the new files yet answers with `index.html` instead.
+- `public/recover.js` reloads the page, three times at most, when a script or stylesheet under `/assets/` was not available. Files from elsewhere do not count. Right after a deployment, a location that does not have the new files yet answers with `index.html` instead.
 
 ## Testing
 

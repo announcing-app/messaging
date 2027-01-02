@@ -24,6 +24,7 @@ import { imagesBefore, insertImage, readImage } from './images.ts'
 import {
   clearPreviews,
   composePush,
+  forgetAttempts,
   keepVapidKeys,
   nextRetry,
   PUSH_BATCH,
@@ -311,15 +312,19 @@ export class Room extends DurableObject<Env> {
       return
     const now = Date.now()
     releaseRetries(this.#sql, now)
-    const queue = this.#waitingPushes().filter(push => this.#pushableAt(push) <= now).slice(0, PUSH_BATCH)
-    const tokens = new Map<string, string>()
-    for (const audience of new Set(queue.map(push => new URL(push.endpoint).origin)))
-      tokens.set(audience, await this.#pushToken(keys, audience, now))
-    await Promise.all(Array.from({ length: PUSH_CONCURRENCY }, async () => {
-      for (let push = queue.shift(); push; push = queue.shift())
-        await this.#sendPush(tokens.get(new URL(push.endpoint).origin)!, push)
+    const ready = this.#waitingPushes().filter(push => this.#pushableAt(push) <= now).slice(0, PUSH_BATCH)
+    const queues = Map.groupBy(ready, push => new URL(push.endpoint).origin)
+    const senders = Math.max(1, Math.floor(PUSH_CONCURRENCY / queues.size))
+    await Promise.all([...queues].map(async ([audience, queue]) => {
+      const token = await this.#pushToken(keys, audience, now)
+      await Promise.all(Array.from({ length: senders }, async () => {
+        for (let push = queue.shift(); push; push = queue.shift())
+          await this.#sendPush(token, push)
+      }))
     }))
-    const next = this.#waitingPushes().map(push => this.#pushableAt(push))
+    const waiting = this.#waitingPushes()
+    forgetAttempts(this.#sql, waiting)
+    const next = waiting.map(push => this.#pushableAt(push))
     const retry = nextRetry(this.#sql)
     if (retry !== undefined)
       next.push(retry)
@@ -1093,7 +1098,7 @@ export class Room extends DurableObject<Env> {
     const hash = input.passToken
       ? await hashToken(input.passToken)
       : undefined
-    return this.ctx.storage.transactionSync((): Result<null> => {
+    const result = this.ctx.storage.transactionSync((): Result<number> => {
       const pass = hash
         ? this.#pass(hash, Date.now())
         : undefined
@@ -1102,9 +1107,14 @@ export class Room extends DurableObject<Env> {
       if (!readVapidKeys(this.#sql))
         return fail('bad_request')
       return saveSubscription(this.#sql, pass.id, input.origin, input.subscription)
-        ? ok(null)
+        ? ok(pass.id)
         : fail('push_expired')
     })
+    if (!result.ok)
+      return result
+    if (this.#waitingPushes().some(push => push.passId === result.value))
+      this.#wake(Date.now() + READ_GRACE)
+    return ok(null)
   }
 
   async removePush(passToken: string | undefined): Promise<Result<null>> {

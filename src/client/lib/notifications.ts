@@ -1,5 +1,6 @@
 import { m } from '../paraglide/messages.js'
 import serviceWorker from '../sw.ts?worker&url'
+import { ApiError } from './api.ts'
 import { removePush, savePush } from './push.ts'
 
 export type NotificationState = 'on' | 'off' | 'blocked' | 'needs_home_screen' | 'unsupported'
@@ -11,7 +12,7 @@ function supported(): boolean {
 }
 
 export function inBrowserOfIos(): boolean {
-  return 'standalone' in navigator && navigator.standalone === false
+  return 'standalone' in navigator && navigator.standalone === false && navigator.maxTouchPoints > 1
 }
 
 async function registered(): Promise<ServiceWorkerRegistration | undefined> {
@@ -20,15 +21,34 @@ async function registered(): Promise<ServiceWorkerRegistration | undefined> {
     : undefined
 }
 
+function started(registration: ServiceWorkerRegistration): Promise<void> {
+  const worker = registration.installing ?? registration.waiting
+  return new Promise((resolve, reject) => {
+    function check() {
+      if (registration.active)
+        resolve()
+      else if (!worker || worker.state === 'redundant')
+        reject(new Error('The service worker did not start'))
+    }
+    worker?.addEventListener('statechange', check)
+    check()
+  })
+}
+
 async function register(): Promise<ServiceWorkerRegistration> {
-  await navigator.serviceWorker.register(serviceWorker, {
+  const registration = await navigator.serviceWorker.register(serviceWorker, {
     scope: '/',
     type: import.meta.env.DEV
       ? 'module'
       : 'classic',
     updateViaCache: 'none',
   })
-  return await navigator.serviceWorker.ready
+  await started(registration)
+  return registration
+}
+
+function isLasting(error: unknown): boolean {
+  return error instanceof DOMException || (error instanceof ApiError && error.status < 500)
 }
 
 export function offerDeclined(): boolean {
@@ -55,6 +75,8 @@ export async function resumeNotifications(): Promise<NotificationState> {
   }
   catch (error) {
     console.error(error)
+    if (isLasting(error))
+      return 'off'
   }
   return 'on'
 }

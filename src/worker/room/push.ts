@@ -206,6 +206,14 @@ export function settlePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingPu
   )
 }
 
+export function forgetAttempts(sql: SqlStorage, waiting: WaitingPush[]): void {
+  sql.exec(
+    `UPDATE push_subscriptions SET attempts = 0
+     WHERE attempts > 0 AND retry_at IS NULL AND pass_id NOT IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(waiting.map(push => push.passId)),
+  )
+}
+
 export function releaseRetries(sql: SqlStorage, now: number): void {
   sql.exec('UPDATE push_subscriptions SET retry_at = NULL WHERE retry_at <= ?', now)
 }

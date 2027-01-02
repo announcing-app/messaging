@@ -27,6 +27,7 @@
   import { openName } from '../lib/names.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { showUnread } from '../lib/notifications.ts'
+  import { watchPresence } from '../lib/presence.ts'
   import { fetchIcon, iconUrl } from '../lib/profile.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
@@ -186,14 +187,15 @@
   let atBottom = $state(true)
   let loadingOlder = $state(false)
   let visible = $state(document.visibilityState === 'visible')
+  let greetings = $state(0)
   let menu = $state<Menu>()
   let notice = $state<string>()
   let viewed = $state.raw<{ picture: Picture, label: string }>()
   let entry: Prepared<AuthOptionsResponse> | undefined
+  const presence = watchPresence(settle)
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
-  const loaded = $derived(timeline !== undefined)
 
   function grouped(message: ChatMessage): ReactionGroup[] {
     const groups: ReactionGroup[] = []
@@ -459,7 +461,7 @@
     if (first && timeline.more && !loadingOlder && list.scrollTop < OLDER_TRIGGER)
       loadingOlder = connection?.send({ t: 'history', before: first.seq }) ?? false
     const last = timeline.messages.at(-1)
-    if (last && last.seq > readSeq && atBottom && !hidden && visible && connection?.send({ t: 'read', seq: last.seq })) {
+    if (last && last.seq > readSeq && atBottom && !hidden && presence.present() && connection?.send({ t: 'read', seq: last.seq })) {
       readSeq = last.seq
       unread = 0
     }
@@ -484,6 +486,7 @@
       members = frame.members
       readSeq = frame.readSeq
       unread = frame.unread
+      greetings++
       loadingOlder = false
       if (fresh) {
         unreadFrom = frame.unread > 0
@@ -807,7 +810,7 @@
   })
 
   $effect(() => {
-    if (loaded)
+    if (greetings > 0)
       showUnread(unread).catch((error: unknown) => console.error(error))
   })
 
@@ -851,6 +854,7 @@
 
     return () => {
       closed = true
+      presence.stop()
       connection?.close()
       for (const userId of [
         ...icons.keys(),

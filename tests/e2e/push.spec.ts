@@ -57,40 +57,134 @@ test.describe('notifications', () => {
     await expect.poll(() => admin.push.badge()).toBe(0)
   })
 
-  test('are turned on and off in the settings, for this device only', async ({ device, pushableDevice, pushServer }) => {
+  test('are turned off and on again in the settings, for this device only', async ({ device, pushableDevice, pushServer }) => {
     const admin = await pushableDevice()
     const hana = await device()
     const room = await roomWithHana(admin, hana, 'Switch')
-    await admin.page.getByTestId('offer-decline').click()
-    await expect(admin.page.getByTestId('notification-offer')).toHaveCount(0)
-    await admin.page.reload()
-    await expect(admin.page.getByTestId('messages')).toContainText('Hana joined.')
+    await turnOn(admin)
+    const notifications = admin.page.getByTestId('notifications')
+    await admin.page.getByTestId('open-settings').click()
+    await expect(admin.page.getByTestId('notifications-on')).toHaveText('Notifications are on for this device.')
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+    await admin.page.getByTestId('turn-off-notifications').click()
+    await expect(notifications).toHaveAttribute('data-state', 'off')
+    expect(await admin.page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0)
+    await admin.page.getByTestId('settings-back').click()
     await expect(admin.page.getByTestId('notification-offer')).toHaveCount(0)
 
     await admin.page.getByTestId('open-settings').click()
-    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'off')
     await admin.page.getByTestId('turn-on-notifications').click()
-    await expect(admin.page.getByTestId('notifications-on')).toHaveText('Notifications are on for this device.')
-    expect(await horizontalOverflow(admin.page)).toBe(0)
-    const endpoint = admin.push.endpoint!
+    await expect(notifications).toHaveAttribute('data-state', 'on')
     await admin.page.goto('about:blank')
     await sendMessage(hana.page, 'first')
     await expect.poll(() => admin.push.texts()).toEqual(['Switch | Hana: first'])
 
     await admin.page.goto(room.url)
     await admin.page.getByTestId('open-settings').click()
-    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'on')
-    const received = pushServer.service.received(endpoint)
+    await expect(notifications).toHaveAttribute('data-state', 'on')
+    const received = pushServer.service.received(admin.push.endpoint!)
     await admin.page.getByTestId('turn-off-notifications').click()
-    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'off')
-    expect(await admin.page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0)
-    await admin.page.getByTestId('settings-back').click()
-    await expect(admin.page.getByTestId('notification-offer')).toHaveCount(0)
+    await expect(notifications).toHaveAttribute('data-state', 'off')
     await admin.page.goto('about:blank')
     await sendMessage(hana.page, 'second')
     await admin.page.goto(room.url)
     await expect(admin.page.getByTestId('message').last()).toContainText('second')
     expect(received).toHaveLength(1)
+  })
+
+  test('are offered once, and can be tried again when it did not work', async ({ pushableDevice }) => {
+    const admin = await pushableDevice()
+    await openRoomWithPassphrase(admin, 'Second try', PASSPHRASE)
+    await backToChat(admin.page)
+    const offer = admin.page.getByTestId('notification-offer')
+    await admin.page.route('**/api/room/push', route => route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 503,
+          json: { error: 'unavailable' },
+        })
+      : route.continue())
+    await admin.page.getByTestId('offer-turn-on').click()
+    await expect(offer).toContainText('Notifications could not be turned on. Try again.')
+    await admin.page.unroute('**/api/room/push')
+    await admin.page.getByTestId('offer-turn-on').click()
+    await expect(offer).toHaveCount(0)
+
+    await admin.page.route('**/api/room/push', route => route.fulfill({
+      status: 400,
+      json: { error: 'bad_request' },
+    }))
+    await admin.page.reload()
+    await expect(offer).toContainText('Get a notification when someone writes?')
+    await admin.page.getByTestId('offer-decline').click()
+    await expect(offer).toHaveCount(0)
+    await admin.page.reload()
+    await expect(admin.page.getByTestId('chat-empty')).toBeVisible()
+    await admin.page.getByTestId('open-settings').click()
+    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'off')
+    await admin.page.getByTestId('settings-back').click()
+    await expect(offer).toHaveCount(0)
+  })
+
+  test('reach the phone of someone who walked away from an open room', async ({ device, pushableDevice }) => {
+    const laptop = await device()
+    await laptop.page.clock.install()
+    const hana = await device()
+    const room = await roomWithHana(laptop, hana, 'Desk')
+    const phone = await pushableDevice({ authenticator: laptop.authenticator })
+    await phone.page.goto(room.url)
+    await phone.page.getByTestId('enter-room').click()
+    await turnOn(phone)
+    await phone.page.goto('about:blank')
+    await sendMessage(hana.page, 'at the desk')
+    await expect(laptop.page.getByTestId('message').last()).toContainText('at the desk')
+
+    await laptop.page.clock.setSystemTime(Date.now() + 3 * 60 * 1000)
+    await sendMessage(hana.page, 'away from it')
+    await expect.poll(() => phone.push.texts()).toEqual(['Desk | Hana: away from it'])
+    await expect(laptop.page.getByTestId('message').last()).toContainText('away from it')
+    await expect(laptop.page).toHaveTitle('(1) Desk')
+    await laptop.page.mouse.move(100, 200)
+    await expect(laptop.page).toHaveTitle('Desk')
+  })
+
+  test('disappear from a device that slept while the message was read on another', async ({ device, pushableDevice }) => {
+    const phone = await pushableDevice()
+    const hana = await device()
+    const room = await roomWithHana(phone, hana, 'Asleep')
+    await turnOn(phone)
+    let down = false
+    const open: { close: () => Promise<void> }[] = []
+    await phone.page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      if (down) {
+        void route.close({ code: 4000 })
+        return
+      }
+      const server = route.connectToServer()
+      open.push({
+        close: async () => {
+          await server.close()
+          await route.close({ code: 4000 })
+        },
+      })
+    })
+    await phone.page.reload()
+    await expect(phone.page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    down = true
+    await Promise.all(open.map(socket => socket.close()))
+    await expect(phone.page.getByTestId('reconnecting')).toBeVisible()
+    await sendMessage(hana.page, 'read me')
+    await expect.poll(() => phone.push.texts()).toEqual(['Asleep | Hana: read me'])
+    expect(await phone.push.badge()).toBe(1)
+
+    const laptop = await device({ authenticator: phone.authenticator })
+    await laptop.page.goto(room.url)
+    await laptop.page.getByTestId('enter-room').click()
+    await expect(laptop.page.getByTestId('message').last()).toContainText('read me')
+    await expect(laptop.page).toHaveTitle('Asleep')
+    down = false
+    await phone.page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect.poll(() => phone.push.texts()).toEqual([])
+    await expect.poll(() => phone.push.badge()).toBe(0)
   })
 
   test('are renewed by opening the room, when the push service has dropped the device', async ({ device, pushableDevice, pushServer }) => {
@@ -146,6 +240,17 @@ test.describe('notifications', () => {
     await sendMessage(hana.page, 'hello')
     await expect.poll(() => admin.push.texts()).toEqual(['Locked | New message'])
     expect(await admin.push.badge()).toBe(1)
+  })
+
+  test('say only that something came, when the key store does not answer', async ({ device, pushableDevice }) => {
+    const admin = await pushableDevice()
+    const hana = await device()
+    await roomWithHana(admin, hana, 'Stuck')
+    await turnOn(admin)
+    await admin.page.goto('about:blank')
+    await admin.push.blockKeyStore()
+    await sendMessage(hana.page, 'hello')
+    await expect.poll(() => admin.push.texts()).toEqual(['Stuck | New message'])
   })
 
   test('end when the member is suspended or leaves', async ({ pushableDevice, pushServer }) => {

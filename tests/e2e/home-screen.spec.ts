@@ -2,12 +2,19 @@ import type { BrowserContext, Page } from '@playwright/test'
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, horizontalOverflow, openRoom } from './support/flows.ts'
 
-async function asBrowserOfIos(context: BrowserContext): Promise<void> {
-  await context.addInitScript(() => {
-    for (const name of ['PushManager', 'Notification'])
-      Reflect.deleteProperty(window, name)
+async function asSafari(context: BrowserContext, system: 'iOS' | 'macOS'): Promise<void> {
+  await context.addInitScript((mobile) => {
     Object.defineProperty(navigator, 'standalone', { value: false })
-  })
+    Object.defineProperty(navigator, 'maxTouchPoints', {
+      value: mobile
+        ? 5
+        : 0,
+    })
+    if (mobile) {
+      for (const name of ['PushManager', 'Notification'])
+        Reflect.deleteProperty(window, name)
+    }
+  }, system === 'iOS')
 }
 
 function manifestLink(page: Page) {
@@ -71,7 +78,7 @@ test.describe('adding a room to the home screen', () => {
 
   test('is explained step by step in a browser of an iPhone, where notifications need it', async ({ device }) => {
     const phone = await device()
-    await asBrowserOfIos(phone.context)
+    await asSafari(phone.context, 'iOS')
     await openRoom(phone, 'iPhone')
     await expect(phone.page.getByTestId('notification-offer')).toContainText('Add this room to your Home Screen')
     await phone.page.getByTestId('offer-steps').click()
@@ -91,6 +98,15 @@ test.describe('adding a room to the home screen', () => {
     await phone.page.reload()
     await expect(phone.page.getByTestId('chat-empty')).toBeVisible()
     await expect(phone.page.getByTestId('notification-offer')).toHaveCount(0)
+  })
+
+  test('is not explained with the steps of an iPhone on a Mac', async ({ device }) => {
+    const mac = await device()
+    await asSafari(mac.context, 'macOS')
+    await openRoom(mac, 'Mac')
+    await mac.page.getByTestId('open-settings').click()
+    await expect(mac.page.getByTestId('notifications')).toBeVisible()
+    await expect(mac.page.getByTestId('home-screen')).toHaveCount(0)
   })
 
   test('takes one button where the browser can do it', async ({ device }) => {

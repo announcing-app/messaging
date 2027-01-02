@@ -17,6 +17,7 @@ interface AnyPushEvent extends PushEvent {
 }
 
 const TAG = 'messages'
+const OPENING_LIMIT = 3000
 
 function proposalOf(event: AnyPushEvent): Proposal {
   const unknown = {
@@ -34,17 +35,23 @@ function proposalOf(event: AnyPushEvent): Proposal {
   }
 }
 
+async function opened(data: PushData): Promise<string | undefined> {
+  const stored = await loadMasterKey()
+  return stored && await announcementOf(stored.key, data)
+}
+
+function afterLimit(): Promise<undefined> {
+  return new Promise(resolve => setTimeout(resolve, OPENING_LIMIT))
+}
+
 async function announce(event: AnyPushEvent): Promise<void> {
   const { title, body, data } = proposalOf(event)
-  let text = body
-  try {
-    const stored = await loadMasterKey()
-    if (stored && data)
-      text = await announcementOf(stored.key, data)
-  }
-  catch {}
+  const text = data && await Promise.race([
+    opened(data).catch(() => undefined),
+    afterLimit(),
+  ])
   await self.registration.showNotification(title, {
-    body: text,
+    body: text ?? body,
     tag: TAG,
     renotify: true,
     icon: '/icon-192.png',

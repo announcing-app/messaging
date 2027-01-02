@@ -9,9 +9,10 @@
     onSteps: () => void
   } = $props()
 
-  let declined = $state(offerDeclined())
+  let declined = $state(false)
   let busy = $state(false)
   let failed = $state(false)
+  const offered = $derived((current === 'off' || current === 'needs_home_screen') && !declined && !offerDeclined())
 
   function decline() {
     declineOffer()
@@ -31,7 +32,7 @@
   }
 </script>
 
-{#if !declined && (current === 'off' || current === 'needs_home_screen')}
+{#if offered}
   <aside data-testid='notification-offer'>
     {#if current === 'needs_home_screen'}
       <p>{m.offer_home_screen()}</p>
