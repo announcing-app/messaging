@@ -17,6 +17,10 @@ async function policyOf(page: Page, url: string): Promise<Map<string, string>> {
   }))
 }
 
+async function scriptsOf(page: Page): Promise<string[]> {
+  return await page.evaluate(() => [...document.scripts].map(script => script.src || script.outerHTML))
+}
+
 test.describe('a page', () => {
   test('runs only our own scripts in a room, and Turnstile on the base domain', DEPLOYED, async ({ device }) => {
     const owner = await device()
@@ -27,6 +31,10 @@ test.describe('a page', () => {
     expect(inRoom.get('connect-src')).toBe(`'self'`)
     expect(inRoom.get('frame-ancestors')).toBe(`'none'`)
     expect(inRoom.has('frame-src')).toBe(false)
+    expect(await scriptsOf(owner.page)).toEqual([
+      `${room.url}/recover.js`,
+      expect.stringMatching(new RegExp(`^${room.url}/assets/[\\w-]+\\.js$`)),
+    ])
 
     const onBase = await policyOf(owner.page, `${site.base}/`)
     expect(onBase.get('script-src')).toBe(`'self' ${TURNSTILE}`)
@@ -45,7 +53,7 @@ test.describe('a page', () => {
     expect((await next).url()).toBe(`${site.base.replace('http:', 'https:')}/?openExternalBrowser=1`)
   })
 
-  test('keeps what was slipped into a room from running and from calling out', DEPLOYED, async ({ device, blocked }) => {
+  test('keeps what was slipped into a room from running and from calling out', async ({ device, blocked }) => {
     const owner = await device()
     await openRoom(owner, 'Slipped in')
     const { page } = owner

@@ -1,7 +1,8 @@
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, forgetKey } from './support/flows.ts'
+import { DEPLOYED } from './support/site.ts'
 
-test('the browser\'s own WebAuthn path creates a room and enters it again', async ({ page }) => {
+test('the browser\'s own WebAuthn path creates a room and enters it again', DEPLOYED, async ({ page }) => {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable')
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
