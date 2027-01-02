@@ -29,6 +29,7 @@ function localServer() {
 
 export default defineConfig({
   testDir: './tests/e2e',
+  globalSetup: './tests/e2e/support/setup.ts',
   fullyParallel: true,
   forbidOnly: ci,
   retries: ci

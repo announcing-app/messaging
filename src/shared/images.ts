@@ -8,10 +8,14 @@ export const IMAGE_PAGE_SIZE = 60
 
 export const TEXT_RESERVE = 5_000_000
 export const STORAGE_WARNING = 0.8
+export const EXPANDED_CAPACITY = 500_000_000
+export const EXPANSION_DAYS = 7
+export const EXPANSION_WRITERS = 2
 
 export interface StorageUse {
   used: number
   capacity: number
+  expands: boolean
 }
 
 export interface StoredImage {

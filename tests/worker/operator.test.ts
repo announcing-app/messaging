@@ -1,0 +1,295 @@
+import type { AdminState } from '../../src/shared/api.ts'
+import type { OperatorResult, RoomReport } from '../../src/shared/operator.ts'
+import { runInDurableObject } from 'cloudflare:test'
+import { env, exports } from 'cloudflare:workers'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
+import {
+  addMember,
+  adminState,
+  BASE_ORIGIN,
+  Browser,
+  connect,
+  invite,
+  messageId,
+  newImage,
+  openRoom,
+  operate,
+  roomOrigin,
+  sealedBody,
+  sealedBytes,
+  sendImage,
+  setPassphrase,
+} from './support/client.ts'
+
+const DAY = 24 * 60 * 60 * 1000
+
+beforeEach(() => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+async function room() {
+  const owner = new Browser()
+  const { roomId } = await openRoom(owner, new SoftAuthenticator())
+  await setPassphrase(owner, roomId)
+  return {
+    owner,
+    roomId,
+    storage: async () => (await adminState(owner, roomId)).body.storage,
+  }
+}
+
+async function write(browser: Browser, roomId: string): Promise<number> {
+  const socket = await connect(browser, roomId)
+  await socket.expect('hello')
+  socket.send({
+    t: 'send',
+    id: messageId(),
+    body: sealedBody(),
+  })
+  const { message } = await socket.expect('message')
+  socket.close()
+  return message.sentAt
+}
+
+describe('the commands of the operator', () => {
+  it('describe the service', async () => {
+    const before = await operate({ do: 'status' }) as { value: { rooms: number, today: number } }
+    await room()
+    await operate({ do: 'limits', roomsPerDay: 50 })
+    expect(await operate({ do: 'status' })).toEqual({
+      ok: true,
+      value: {
+        rooms: before.value.rooms + 1,
+        today: before.value.today + 1,
+        creation: 'open',
+        roomsPerDay: 50,
+        roomsPerAddress: 10,
+        challenge: false,
+        alerts: false,
+      },
+    })
+  })
+
+  it('describe a room without anything its members wrote', async () => {
+    const { owner, roomId } = await room()
+    const guest = await addMember(owner, roomId)
+    await invite(owner, roomId)
+    const writtenAt = await write(guest.browser, roomId)
+    await operate({ do: 'alias', room: roomId, alias: 'shown' })
+    const { value } = await operate({ do: 'show', room: 'SHOWN' }) as { value: RoomReport }
+    expect(value).toEqual({
+      id: roomId,
+      alias: 'shown',
+      location: 'apac',
+      createdAt: expect.any(Number) as number,
+      ready: true,
+      members: { active: 2, invited: 1, suspended: 0 },
+      storage: { used: 88, capacity: 50_000_000, expands: true },
+      lastWrittenAt: writtenAt,
+      next: { act: 'notify', at: writtenAt + 184 * DAY },
+    })
+  })
+
+  it('delete a room', async () => {
+    const { owner, roomId } = await room()
+    const socket = await connect(owner, roomId)
+    await socket.expect('hello')
+    expect(await operate({ do: 'delete', room: roomId })).toEqual({
+      ok: true,
+      value: { id: roomId },
+    })
+    expect(await socket.expect('closed')).toEqual({ t: 'closed', reason: 'deleted' })
+    expect((await owner.site(roomId)).status).toBe(404)
+    expect(await exports.Room.getByName(roomId).schemaVersion()).toBe(0)
+    expect(await operate({ do: 'delete', room: roomId })).toEqual({ ok: false, error: 'There is no such room.' })
+  })
+
+  it('clear an entry of the directory that leads nowhere', async () => {
+    await env.DB.prepare(`INSERT INTO rooms (id, created_at) VALUES ('w3e5r7t9', 1)`).run()
+    expect((await operate({ do: 'show', room: 'w3e5r7t9' })).ok).toBe(false)
+    expect((await operate({ do: 'capacity', room: 'w3e5r7t9', capacity: 10_000_000 })).ok).toBe(false)
+    expect((await operate({ do: 'delete', room: 'w3e5r7t9' })).ok).toBe(true)
+    expect(await env.DB.prepare(`SELECT 1 FROM rooms WHERE id = 'w3e5r7t9'`).first()).toBeNull()
+  })
+
+  it('set the capacity of a room, for good', async () => {
+    const { owner, roomId, storage } = await room()
+    const guest = await addMember(owner, roomId)
+    await write(owner, roomId)
+    await write(guest.browser, roomId)
+    expect(await operate({ do: 'capacity', room: roomId, capacity: 1_000_000 })).toEqual({
+      ok: true,
+      value: { used: 176, capacity: 1_000_000, expands: false },
+    })
+    expect(await storage()).toEqual({ used: 176, capacity: 1_000_000, expands: false })
+    const large = newImage({
+      image: sealedBytes(999_000),
+    })
+    expect((await sendImage(owner, roomId, large)).body.error).toBeUndefined()
+    expect((await sendImage(owner, roomId, newImage())).body.error).toBe('storage_full')
+
+    const now = Date.now()
+    vi.useFakeTimers({
+      now: now + 8 * DAY,
+      toFake: ['Date'],
+    })
+    await write(owner, roomId)
+    expect((await operate({ do: 'show', room: roomId }) as { value: RoomReport }).value.storage.capacity).toBe(1_000_000)
+    for (const capacity of [
+      0,
+      999_999,
+      1.5,
+      5_000_000_001,
+      '9000000' as unknown as number,
+    ])
+      expect((await operate({ do: 'capacity', room: roomId, capacity })).ok, String(capacity)).toBe(false)
+  })
+
+  it('send alerts only to an address that works', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const requests = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }))
+    for (const url of [
+      'http://hooks.example/',
+      'hooks.example',
+      'https://',
+      7 as unknown as string,
+    ])
+      expect((await operate({ do: 'alerts', url })).ok, String(url)).toBe(false)
+    expect(requests).not.toHaveBeenCalled()
+    expect(await operate({ do: 'alerts', url: 'https://hooks.example/' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('did not accept') as string,
+    })
+    expect(await operate({ do: 'alerts', url: null })).toEqual({ ok: true, value: null })
+  })
+
+  it('refuse what they do not understand', async () => {
+    const malformed: unknown[] = [
+      'not json',
+      '[]',
+      '{}',
+      '{"do":"constructor"}',
+      '{"do":"show"}',
+      '{"do":"show","room":7}',
+      '{"do":"creation","mode":"closed"}',
+      '{"do":"limits","roomsPerDay":0}',
+      '{"do":"limits","roomsPerAddress":"5"}',
+      '{"do":"challenge","keys":{"site":"a b","secret":"c"}}',
+      '{"do":"challenge","keys":{"site":"a"}}',
+      '{"do":"issue","hash":"short","uses":1,"expiresAt":9999999999999,"note":""}',
+      `{"do":"issue","hash":"${'h'.repeat(43)}","uses":1,"expiresAt":1,"note":""}`,
+      `{"do":"issue","hash":"${'h'.repeat(43)}","uses":0,"expiresAt":9999999999999,"note":""}`,
+      `{"do":"issue","hash":"${'h'.repeat(43)}","uses":1,"expiresAt":9999999999999,"note":"${'n'.repeat(101)}"}`,
+    ]
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (const command of malformed)
+      expect((await operate(command as string)).ok, String(command)).toBe(false)
+  })
+})
+
+describe('running the commands', () => {
+  async function request(id: string, command: object, at = Date.now()) {
+    await env.DB.prepare('INSERT INTO operations (id, command, requested_at) VALUES (?, ?, ?)').bind(id, JSON.stringify(command), at).run()
+  }
+
+  it('happens once, whoever asks for it and however often', async () => {
+    const { roomId } = await room()
+    await request('one', { do: 'delete', room: roomId })
+    const browsers = Array.from({ length: 5 }, () => new Browser())
+    const replies = await Promise.all(browsers.map(browser => browser.post(`${BASE_ORIGIN}/api/operations`)))
+    expect(replies.map(reply => [reply.status, reply.body])).toEqual(browsers.map(() => [200, {}]))
+    await vi.waitFor(async () => {
+      const result = await env.DB.prepare(`SELECT result FROM operations WHERE id = 'one'`).first<string>('result')
+      expect(JSON.parse(result!) as OperatorResult).toEqual({
+        ok: true,
+        value: { id: roomId },
+      })
+    })
+  })
+
+  it('forgets what nobody came back for', async () => {
+    await request('old', { do: 'status' }, Date.now() - 2 * DAY)
+    await operate({ do: 'status' })
+    expect(await env.DB.prepare(`SELECT 1 FROM operations WHERE id = 'old'`).first()).toBeNull()
+  })
+
+  it('takes no command from the request itself, and only works on the base domain', async () => {
+    const { owner, roomId } = await room()
+    const outsider = new Browser()
+    expect((await outsider.post(`${BASE_ORIGIN}/api/operations`, { do: 'delete', room: roomId })).body).toEqual({})
+    expect((await owner.site(roomId)).status).toBe(200)
+    expect(await outsider.post(`${roomOrigin(roomId)}/api/operations`)).toMatchObject({
+      status: 404,
+      body: { error: 'not_found' },
+    })
+  })
+})
+
+describe('the capacity of a room', () => {
+  async function aged(days: number, writers: number) {
+    const start = Date.now()
+    const clock = (now: number) => vi.useFakeTimers({
+      now,
+      toFake: ['Date'],
+    })
+    clock(start)
+    const { owner, roomId } = await room()
+    const guest = await addMember(owner, roomId)
+    for (const browser of [owner, guest.browser].slice(0, writers))
+      await write(browser, roomId)
+    clock(start + days * DAY)
+    return {
+      owner,
+      guest,
+      roomId,
+      report: async () => (await operate({ do: 'show', room: roomId }) as { value: RoomReport }).value.storage,
+    }
+  }
+
+  it.each([
+    [
+      '7 days and two writers',
+      7,
+      2,
+      500_000_000,
+    ],
+    [
+      'less than 7 days',
+      6.99,
+      2,
+      50_000_000,
+    ],
+    ['one writer', 30, 1, 50_000_000],
+    ['nobody who wrote', 30, 0, 50_000_000],
+  ])('after %s is as agreed', async (_, days, writers, capacity) => {
+    const { report } = await aged(days, writers)
+    expect(await report()).toMatchObject({ capacity, expands: capacity === 50_000_000 })
+  })
+
+  it('grows when the second member writes later, in time for the next image', async () => {
+    const { owner, guest, roomId, report } = await aged(20, 1)
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      state.storage.sql.exec('UPDATE room SET used = 49999999')
+    })
+    expect((await sendImage(owner, roomId, newImage())).body.error).toBe('storage_full')
+    await write(guest.browser, roomId)
+    expect((await sendImage(owner, roomId, newImage())).status).toBe(200)
+    expect(await report()).toMatchObject({ capacity: 500_000_000, expands: false })
+  })
+
+  it('is told to the admin', async () => {
+    const owner = new Browser()
+    const { roomId } = await openRoom(owner, new SoftAuthenticator())
+    expect((await owner.get<AdminState>(`${roomOrigin(roomId)}/api/room/admin`)).body.storage).toEqual({
+      used: 0,
+      capacity: 50_000_000,
+      expands: true,
+    })
+  })
+})

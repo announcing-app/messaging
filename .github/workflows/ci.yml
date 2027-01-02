@@ -74,11 +74,26 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Issue a code for the rooms of the tests
+        shell: bash
+        run: |
+          code=$(node scripts/operator.ts --mode staging code --uses 1000 --days 1 --note "CI ${{ github.run_id }}" --json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).code')
+          echo "::add-mask::$code"
+          echo "E2E_ROOM_CODE=$code" >> "$GITHUB_ENV"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: End-to-end tests against staging
         run: pnpm e2e
         env:
           E2E_BASE_ORIGIN: https://${{ vars.STAGING_BASE_DOMAIN }}
+      - name: Delete the rooms of the tests
+        if: ${{ !cancelled() && hashFiles('test-results/rooms.txt') != '' }}
+        run: xargs node scripts/operator.ts --mode staging delete --yes < test-results/rooms.txt
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:

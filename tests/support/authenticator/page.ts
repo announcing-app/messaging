@@ -159,6 +159,9 @@ export function installSoftAuthenticator(): void {
     signalUnknownCredential: async (options: { rpId: string, credentialId: string }): Promise<void> => {
       await bridge({ op: 'signal', rpId: options.rpId, credentialId: options.credentialId })
     },
+    signalAllAcceptedCredentials: async (options: { rpId: string, userId: string, allAcceptedCredentialIds: string[] }): Promise<void> => {
+      await bridge({ op: 'accept', ...options })
+    },
   })
   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => true
   PublicKeyCredential.isConditionalMediationAvailable = async () => false

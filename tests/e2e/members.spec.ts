@@ -1,6 +1,5 @@
 import { expect, test } from './support/fixtures.ts'
-import { answerPassphrase, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { answerPassphrase, createRoom, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -286,9 +285,7 @@ test.describe('leaving', () => {
 test.describe('Japanese', () => {
   test('managing a member, devices and leaving are shown in Japanese', async ({ device }) => {
     const admin = await device({ locale: 'ja-JP' })
-    await admin.page.goto(site.base)
-    await admin.page.getByLabel('Room 名').fill('山の会')
-    await admin.page.getByTestId('create-room').click()
+    await createRoom(admin.page, '山の会')
     await admin.page.getByTestId('create-passkey').click()
     await admin.page.getByTestId('open-admin').click()
     await admin.page.getByTestId('unlock-admin').click()

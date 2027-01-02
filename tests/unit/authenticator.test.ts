@@ -172,6 +172,18 @@ describe('soft authenticator', () => {
     expect(stubborn.signals).toEqual([stays.id])
   })
 
+  it('removes the credentials of a user that are no longer accepted', async () => {
+    const authenticator = new SoftAuthenticator()
+    const other = await authenticator.create(origin, creation('dXNlci0x'))
+    const member = await authenticator.create(origin, creation('dXNlci0y'))
+    authenticator.signalAllAccepted('other.localhost', 'dXNlci0y', [])
+    authenticator.signalAllAccepted(rpId, 'dXNlci0y', [member.id])
+    expect(authenticator.credentials()).toHaveLength(2)
+    authenticator.signalAllAccepted(rpId, 'dXNlci0y', [])
+    expect(authenticator.credentials().map(credential => credential.id)).toEqual([other.id])
+    expect(authenticator.signals).toEqual([member.id])
+  })
+
   it('fails once when the user cancels', async () => {
     const authenticator = new SoftAuthenticator()
     authenticator.failNext()

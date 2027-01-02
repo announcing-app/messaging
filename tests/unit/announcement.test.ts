@@ -1,4 +1,4 @@
-import type { PushData } from '../../src/shared/push.ts'
+import type { ContentPush } from '../../src/shared/push.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { importMasterKey } from '../../src/client/crypto/master.ts'
 import { sealPreview } from '../../src/client/crypto/preview.ts'
@@ -19,12 +19,13 @@ const roomId = 'k7m2p9xq'
 const userId = 'AAECAwQFBgcICQoLDA0ODw'
 const id = 'EBESExQVFhcYGRobHB0eHw'
 
-async function announced(change: Partial<PushData> = {}, names: { name?: string, displayName?: string } = { name: 'Hana' }) {
+async function announced(change: Partial<ContentPush> = {}, names: { name?: string, displayName?: string } = { name: 'Hana' }) {
   const key = await importMasterKey(Uint8Array.from({ length: 32 }, (_, i) => i))
   return await announcementOf(key, {
     roomId,
     id,
     kind: 'text',
+    sentAt: 0,
     preview: await sealPreview(key, { roomId, sender: userId, id }, 'Dinner at 7'),
     sender: {
       userId,

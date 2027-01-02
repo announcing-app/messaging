@@ -139,6 +139,13 @@ export class SoftAuthenticator {
       this.#credentials.delete(credentialId)
   }
 
+  signalAllAccepted(rpId: string, userHandle: string, accepted: string[]): void {
+    for (const credential of this.credentials()) {
+      if (credential.rpId === rpId && credential.userHandle === userHandle && !accepted.includes(credential.id))
+        this.signalUnknown(rpId, credential.id)
+    }
+  }
+
   failNext(name: AuthenticatorErrorName = 'NotAllowedError', operation?: Operation): void {
     this.#nextFailure = { name, operation }
   }

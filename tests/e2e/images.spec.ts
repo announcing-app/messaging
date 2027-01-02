@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import process from 'node:process'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { fileOf, look, picture, sendPictures, withExif } from './support/pictures.ts'
 import { site } from './support/site.ts'
 
@@ -433,9 +433,7 @@ test.describe('storage', () => {
 test.describe('Japanese', () => {
   test('images are shown in Japanese', async ({ device }) => {
     const { page } = await device({ locale: 'ja-JP' })
-    await page.goto(site.base)
-    await page.getByLabel('Room 名').fill('写真')
-    await page.getByTestId('create-room').click()
+    await createRoom(page, '写真')
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('choose-images')).toHaveAccessibleName('画像を送る')
     await expect(page.getByTestId('open-images')).toHaveAccessibleName('画像')

@@ -3,7 +3,7 @@ import { encodeUserHandle, newUserId } from '../../src/shared/handle.ts'
 import { LOCATIONS } from '../../src/shared/location.ts'
 import { randomBytes, toBase64Url } from '../support/authenticator/core/index.ts'
 import { expect, test } from './support/fixtures.ts'
-import { createRoom, forgetKey, horizontalOverflow, openRoom } from './support/flows.ts'
+import { createRoom, forgetKey, horizontalOverflow, openCreation, openRoom, submitRoom } from './support/flows.ts'
 import { site } from './support/site.ts'
 
 function handleOf(id: string): string {
@@ -129,7 +129,7 @@ test.describe('creating a room', () => {
 
   test('the region is suggested, can be changed, and is sent with the room', async ({ device }) => {
     const { page } = await device()
-    await page.goto(site.base)
+    await openCreation(page)
     const region = page.getByLabel('Region')
     const suggested = await region.inputValue()
     expect(LOCATIONS as readonly string[]).toContain(suggested)
@@ -141,13 +141,11 @@ test.describe('creating a room', () => {
       ? 'oc'
       : 'weur'
     await region.selectOption(chosen)
-    await page.getByLabel('Room name').fill('Far away')
     const [request] = await Promise.all([
       page.waitForRequest(candidate => candidate.url().endsWith('/api/rooms')),
-      page.getByTestId('create-room').click(),
+      submitRoom(page, 'Far away'),
     ])
-    expect(request.postDataJSON()).toEqual({ name: 'Far away', location: chosen })
-    await expect(page.getByTestId('setup')).toHaveAttribute('data-phase', 'ready')
+    expect(request.postDataJSON()).toMatchObject({ name: 'Far away', location: chosen })
   })
 
   test('dismissing the passkey prompt leaves the setup ready for another try', async ({ device }) => {
@@ -546,9 +544,7 @@ test('a browser that cannot offer passkeys says so', async ({ page }) => {
 test.describe('Japanese', () => {
   test('creating and entering a room is shown in Japanese', async ({ device }) => {
     const { page, context } = await device({ locale: 'ja-JP' })
-    await page.goto(site.base)
-    await page.getByLabel('Room 名').fill('山の会')
-    await page.getByTestId('create-room').click()
+    await createRoom(page, '山の会')
     await expect(page.getByTestId('setup')).toContainText('パスキーを作る')
     await expect(page.getByTestId('room-name')).toHaveText('山の会')
     await page.getByTestId('create-passkey').click()

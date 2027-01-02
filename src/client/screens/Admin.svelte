@@ -4,24 +4,27 @@
   import type { Prepared } from '../lib/entry.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
-  import { STORAGE_WARNING } from '../../shared/images.ts'
+  import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, STORAGE_WARNING } from '../../shared/images.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
   import { createInvite, fetchAdmin, renameMember, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
+  import { deletionText } from '../lib/deletion.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
   import { formatSize } from '../lib/format.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import AdminMember from './AdminMember.svelte'
+  import DeleteRoom from './DeleteRoom.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, changes, onBack, onRoleLost, onImages }: {
+  const { roomId, changes, onBack, onRoleLost, onImages, onDeleted }: {
     roomId: string
     changes: number
     onBack: () => void
     onRoleLost: () => void
     onImages: () => void
+    onDeleted: () => void
   } = $props()
 
   type Phase = 'locked' | 'unlocking' | 'ready' | 'working'
@@ -304,6 +307,9 @@
     {#if message}
       <Notice>{message}</Notice>
     {/if}
+    {#if view.deletion}
+      <p class='value' data-testid='deletion'>{deletionText(view.deletion.reason, view.deletion.at)}</p>
+    {/if}
 
     <section>
       <h2>{m.passphrase_title()}</h2>
@@ -357,6 +363,13 @@
       </div>
       {#if filled >= STORAGE_WARNING}
         <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
+      {/if}
+      {#if view.storage.expands}
+        <p class='note' data-testid='storage-expands'>{m.storage_expands({
+          days: EXPANSION_DAYS,
+          writers: EXPANSION_WRITERS,
+          capacity: formatSize(EXPANDED_CAPACITY),
+        })}</p>
       {/if}
       <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
     </section>
@@ -418,6 +431,8 @@
         <button type='button' class='secondary' data-testid='pause-joining' disabled={phase !== 'ready'} onclick={() => update(() => setJoining(roomId, true))}>{m.joining_pause()}</button>
       {/if}
     </section>
+
+    <DeleteRoom {roomId} {onDeleted} />
   {/if}
 </div>
 

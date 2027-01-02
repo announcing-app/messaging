@@ -1,9 +1,9 @@
-import type { PushData } from '../../shared/push.ts'
+import type { ContentPush } from '../../shared/push.ts'
 import { openPreview } from '../crypto/preview.ts'
 import { m } from '../paraglide/messages.js'
 import { openName } from './names.ts'
 
-export async function announcementOf(key: CryptoKey, data: PushData): Promise<string> {
+export async function announcementOf(key: CryptoKey, data: ContentPush): Promise<string> {
   const { roomId, id, kind, preview, sender, unread } = data
   const name = await openName(key, roomId, sender) ?? m.chat_a_member()
   let line: string

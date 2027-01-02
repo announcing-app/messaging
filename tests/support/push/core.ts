@@ -2,6 +2,7 @@ const ECDH = { name: 'ECDH', namedCurve: 'P-256' }
 const HEADER_LENGTH = 86
 const BODY_LIMIT = 4096
 const DAY = 24 * 60 * 60
+const MAX_TTL = 28 * DAY
 
 export interface ReceivedPush {
   text: string
@@ -148,6 +149,8 @@ export class SoftPushService {
     const ttl = headers.get('TTL')
     if (!ttl || !/^\d+$/.test(ttl))
       throw new Error('The TTL header is missing')
+    if (Number(ttl) > MAX_TTL)
+      throw new Error('The TTL is longer than four weeks')
     const topic = headers.get('Topic')
     if (topic !== null && !/^[\w-]{1,32}$/.test(topic))
       throw new Error('The topic is malformed')

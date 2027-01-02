@@ -1,7 +1,8 @@
-import type { ContentKind } from '../../shared/chat.ts'
-import type { PushMessage, SavePushRequest } from '../../shared/push.ts'
+import type { ContentKind, DeletionNotice } from '../../shared/chat.ts'
+import type { PushData, PushMessage, SavePushRequest } from '../../shared/push.ts'
 import type { PushOutcome, PushTarget } from '../push/deliver.ts'
 import type { VapidKeys } from '../push/vapid.ts'
+import { DELETION_NOTICES } from '../../shared/chat.ts'
 import { unreadCount } from './chat.ts'
 
 export const PUSH_BATCH = 45
@@ -24,7 +25,8 @@ export interface ComposedPush {
 }
 
 const UNANNOUNCED = `messages.seq > MAX(users.read_seq, push_subscriptions.notified_seq)
-  AND messages.sender <> users.id AND messages.deleted_by IS NULL`
+  AND messages.deleted_by IS NULL
+  AND (messages.sender <> users.id OR messages.kind IN (${DELETION_NOTICES.map(kind => `'${kind}'`).join(', ')}))`
 
 export function readVapidKeys(sql: SqlStorage): VapidKeys | undefined {
   const row = sql.exec<{ push_public_key: string | null, push_private_key: ArrayBuffer | null }>(
@@ -134,19 +136,20 @@ export function composePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingP
     reader: string
     id: string
     kind: string
-    sender: string
+    sent_at: number
+    sender: string | null
     name: string | null
     display_name: string | null
     preview: string | null
   }>(
     `SELECT push_subscriptions.p256dh, push_subscriptions.auth, push_subscriptions.origin, push_subscriptions.fallback,
-       users.id AS reader, messages.id, messages.kind, messages.sender,
+       users.id AS reader, messages.id, messages.kind, messages.sent_at, messages.sender,
        senders.name, senders.display_name, previews.body AS preview
      FROM push_subscriptions
      JOIN passes ON passes.id = push_subscriptions.pass_id
      JOIN users ON users.id = passes.user_id
      JOIN messages ON messages.seq = ?2 AND ${UNANNOUNCED}
-     JOIN users AS senders ON senders.id = messages.sender
+     LEFT JOIN users AS senders ON senders.id = messages.sender
      LEFT JOIN previews ON previews.seq = messages.seq
      WHERE push_subscriptions.pass_id = ?1 AND push_subscriptions.endpoint = ?3`,
     passId,
@@ -157,6 +160,25 @@ export function composePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingP
     return undefined
   const room = sql.exec<{ id: string, name: string }>('SELECT id, name FROM room').one()
   const unread = unreadCount(sql, row.reader, UNREAD_LIMIT)
+  const subject = {
+    roomId: room.id,
+    id: row.id,
+    sentAt: row.sent_at,
+    unread,
+  }
+  const data: PushData = row.sender === null
+    ? {
+        ...subject,
+        kind: row.kind as DeletionNotice,
+        preview: null,
+        sender: null,
+      }
+    : {
+        ...subject,
+        kind: row.kind as ContentKind,
+        preview: row.preview,
+        sender: { userId: row.sender, name: row.name, displayName: row.display_name },
+      }
   return {
     target: { endpoint, p256dh: row.p256dh, auth: row.auth },
     message: {
@@ -167,14 +189,7 @@ export function composePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingP
         title: room.name,
         body: row.fallback,
         navigate: `${row.origin}/`,
-        data: {
-          roomId: room.id,
-          id: row.id,
-          kind: row.kind as ContentKind,
-          preview: row.preview,
-          sender: { userId: row.sender, name: row.name, displayName: row.display_name },
-          unread,
-        },
+        data,
       },
     },
   }

@@ -7,6 +7,7 @@ import type {
   PassesResponse,
   PasskeysResponse,
   RevokePassRequest,
+  RoomAddressResponse,
   RoomSession,
   SetupFinishRequest,
   SetupFinishResponse,
@@ -14,7 +15,7 @@ import type {
   WrappedKey,
 } from '../../shared/api.ts'
 import type { CreatedPasskey } from './passkey.ts'
-import { decodeUserHandle } from '../../shared/handle.ts'
+import { decodeUserHandle, encodeUserHandle } from '../../shared/handle.ts'
 import { createMasterKey, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../crypto/master.ts'
 import { errorCode, get, post } from './api.ts'
 import { clearMasterKey, saveMasterKey } from './keystore.ts'
@@ -58,13 +59,27 @@ export async function readKeyMaterial(rpId: string, created: CreatedPasskey): Pr
   return used.prf
 }
 
+interface PasskeySignals {
+  signalUnknownCredential?: (options: { rpId: string, credentialId: string }) => Promise<void>
+  signalAllAcceptedCredentials?: (options: { rpId: string, userId: string, allAcceptedCredentialIds: string[] }) => Promise<void>
+}
+
+function signals(): PasskeySignals {
+  return typeof PublicKeyCredential === 'function'
+    ? PublicKeyCredential as unknown as PasskeySignals
+    : {}
+}
+
 export function discardCredential(rpId: string, credentialId: string): void {
-  const signal = (PublicKeyCredential as unknown as {
-    signalUnknownCredential?: (options: { rpId: string, credentialId: string }) => Promise<void>
-  }).signalUnknownCredential
-  if (typeof signal !== 'function')
-    return
-  signal.call(PublicKeyCredential, { rpId, credentialId }).catch(() => {})
+  signals().signalUnknownCredential?.({ rpId, credentialId }).catch(() => {})
+}
+
+export function discardAllPasskeys(roomId: string, userId: string): void {
+  signals().signalAllAcceptedCredentials?.({
+    rpId: location.hostname.split('.').slice(1).join('.'),
+    userId: encodeUserHandle({ roomId, userId }),
+    allAcceptedCredentialIds: [],
+  }).catch(() => {})
 }
 
 export function discardPasskey(rpId: string, created: CreatedPasskey): void {
@@ -158,6 +173,10 @@ export async function leaveRoom(): Promise<void> {
   await clearMasterKey()
 }
 
+export async function deleteRoom(): Promise<void> {
+  await post('/api/room/admin/delete')
+}
+
 export async function fetchPasskeys(): Promise<PasskeysResponse> {
   return await get<PasskeysResponse>('/api/room/passkeys')
 }
@@ -192,9 +211,24 @@ export async function finishAddition(input: {
   return await post<PasskeysResponse>('/api/room/passkeys/finish', body)
 }
 
-export async function findRoom(baseDomain: string): Promise<string | undefined> {
+export type FoundRoom =
+  | { kind: 'found', origin: string }
+  | { kind: 'deleted' }
+  | { kind: 'unknown' }
+
+export async function findRoom(baseDomain: string): Promise<FoundRoom> {
   const used = await usePasskey(localRequest(baseDomain), { prf: false })
-  return used.userHandle
-    ? decodeUserHandle(used.userHandle)?.roomId
-    : undefined
+  const handle = used.userHandle && decodeUserHandle(used.userHandle)
+  if (!handle)
+    return { kind: 'unknown' }
+  try {
+    const { origin } = await get<RoomAddressResponse>(`/api/rooms/${handle.roomId}`)
+    return { kind: 'found', origin }
+  }
+  catch (error) {
+    if (errorCode(error) !== 'room_not_found')
+      throw error
+    discardCredential(baseDomain, used.credential.id)
+    return { kind: 'deleted' }
+  }
 }

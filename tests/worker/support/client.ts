@@ -14,10 +14,12 @@ import type {
   WrappedKey,
 } from '../../../src/shared/api.ts'
 import type { ServerFrame } from '../../../src/shared/chat.ts'
+import type { OperatorCommand, OperatorResult } from '../../../src/shared/operator.ts'
 import type { SoftAuthenticator } from '../../support/authenticator/core/index.ts'
-import { exports } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
 import { randomToken } from '../../../src/shared/base64url.ts'
 import { newUserId } from '../../../src/shared/handle.ts'
+import { hashToken } from '../../../src/worker/tokens.ts'
 import { SoftAuthenticator as Authenticator } from '../../support/authenticator/core/index.ts'
 
 export const BASE_HOST = 'app.localhost'
@@ -358,4 +360,30 @@ export function sendImage(browser: Browser, roomId: string, image: TestImage): P
   form.set('thumbnail', new Blob([image.thumbnail]))
   form.set('image', new Blob([image.image]))
   return browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/images`, form)
+}
+
+export async function operate(command: OperatorCommand | string): Promise<OperatorResult> {
+  const id = randomToken(16)
+  await env.DB.prepare('INSERT INTO operations (id, command, requested_at) VALUES (?, ?, ?)').bind(id, typeof command === 'string'
+    ? command
+    : JSON.stringify(command), Date.now()).run()
+  const reply = await new Browser().post(`${BASE_ORIGIN}/api/operations`)
+  if (reply.status !== 200 || JSON.stringify(reply.body) !== '{}')
+    throw new Error('The operations were not run')
+  const result = await env.DB.prepare('SELECT result FROM operations WHERE id = ?').bind(id).first<string>('result')
+  return JSON.parse(result!) as OperatorResult
+}
+
+export async function issueCode(uses = 1, lifetime = 60 * 60 * 1000): Promise<string> {
+  const code = randomToken(16)
+  const result = await operate({
+    do: 'issue',
+    hash: await hashToken(code),
+    uses,
+    expiresAt: Date.now() + lifetime,
+    note: 'for a test',
+  })
+  if (!result.ok)
+    throw new Error(result.error)
+  return code
 }

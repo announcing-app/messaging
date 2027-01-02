@@ -13,9 +13,12 @@ const broken: Migration = (sql) => {
 }
 
 describe('room durable object', () => {
-  it('starts with the current schema version', async () => {
+  it('has the current schema version once it is created', async () => {
     const room = exports.Room.getByName('k7m2p9xq')
+    expect(await room.schemaVersion()).toBe(0)
+    expect((await room.create({ roomId: 'k7m2p9xq', name: 'Lunch' })).ok).toBe(true)
     expect(await room.schemaVersion()).toBe(ROOM_MIGRATIONS.length)
+    expect(await room.create({ roomId: 'k7m2p9xq', name: 'Dinner' })).toEqual({ ok: false, error: 'room_exists' })
   })
 
   it('keeps rooms isolated from each other', async () => {
@@ -49,6 +52,7 @@ describe('room schema migrations', () => {
   it('keeps the entry passes of a room made before their numbers stopped being reused', async () => {
     const room = exports.Room.getByName('migrate5')
     await runInDurableObject(room, (_, state) => {
+      migrate(state.storage)
       const { sql } = state.storage
       const columns = 'token_hash, user_id, device, created_at, last_used_at'
       sql.exec('DROP TABLE passes')

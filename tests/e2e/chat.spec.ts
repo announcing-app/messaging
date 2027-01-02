@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import process from 'node:process'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, horizontalOverflow, inviteMember, join, openMember, openRoomWithPassphrase, sendMessage, sendMessages } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openMember, openRoomWithPassphrase, sendMessage, sendMessages } from './support/flows.ts'
 import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -479,9 +479,7 @@ test.describe('talking', () => {
 test.describe('Japanese', () => {
   test('the conversation is shown in Japanese', async ({ device }) => {
     const { page } = await device({ locale: 'ja-JP' })
-    await page.goto(site.base)
-    await page.getByLabel('Room 名').fill('おしゃべり')
-    await page.getByTestId('create-room').click()
+    await createRoom(page, 'おしゃべり')
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('chat-empty')).toHaveText('まだメッセージはありません。')
     await expect(page.getByTestId('open-admin')).toHaveText('管理')

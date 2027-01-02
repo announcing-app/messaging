@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { Device } from './fixtures.ts'
+import { appendFileSync, mkdirSync } from 'node:fs'
+import process from 'node:process'
 import { expect } from '@playwright/test'
 import { site } from './site.ts'
 
@@ -9,18 +11,37 @@ export interface CreatedRoom {
   setupUrl: string
 }
 
-export async function createRoom(page: Page, name: string): Promise<CreatedRoom> {
-  await page.goto(site.base)
-  await page.getByLabel('Room name').fill(name)
+function noteRoom(id: string): void {
+  if (!site.external)
+    return
+  mkdirSync('test-results', { recursive: true })
+  appendFileSync('test-results/rooms.txt', `${id}\n`)
+}
+
+export async function openCreation(page: Page): Promise<void> {
+  const code = process.env.E2E_ROOM_CODE
+  await page.goto(code
+    ? `${site.base}/#code=${code}`
+    : site.base)
+}
+
+export async function submitRoom(page: Page, name: string): Promise<CreatedRoom> {
+  await page.getByLabel(/^Room (?:name|名)$/).fill(name)
   await page.getByTestId('create-room').click()
   await expect(page.getByTestId('setup')).toHaveAttribute('data-phase', 'ready')
   const setupUrl = page.url()
   const id = new URL(setupUrl).hostname.split('.')[0]!
+  noteRoom(id)
   return {
     id,
     url: site.room(id),
     setupUrl,
   }
+}
+
+export async function createRoom(page: Page, name: string): Promise<CreatedRoom> {
+  await openCreation(page)
+  return await submitRoom(page, name)
 }
 
 export async function openRoom(device: Device, name: string): Promise<CreatedRoom> {

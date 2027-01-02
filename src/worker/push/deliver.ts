@@ -1,10 +1,13 @@
 import type { PushMessage } from '../../shared/push.ts'
 import { fromBase64Url, utf8 } from '../../shared/base64url.ts'
+import { isDeletionNotice } from '../../shared/chat.ts'
+import { NOTICE_PERIOD } from '../../shared/lifetime.ts'
 import { encryptPush } from './encrypt.ts'
 
 export const PUSH_PADDED_SIZE = 3000
 export const PUSH_TIMEOUT = 5000
 export const PUSH_TTL = 3 * 24 * 60 * 60
+export const PUSH_TTL_MAX = 28 * 24 * 60 * 60
 
 const TOPIC = 'messages'
 const RETRY_AFTER_MAX = 60 * 60 * 1000
@@ -47,6 +50,13 @@ function outcomeOf(response: Response, now: number): PushOutcome {
     : { kind: 'refused' }
 }
 
+function ttlOf(message: PushMessage): number {
+  const { kind } = message.notification.data
+  return isDeletionNotice(kind)
+    ? Math.min(NOTICE_PERIOD[kind] / 1000, PUSH_TTL_MAX)
+    : PUSH_TTL
+}
+
 export async function deliver(authorization: string, target: PushTarget, message: PushMessage, now: number): Promise<PushOutcome> {
   const { host } = new URL(target.endpoint)
   const limit = new AbortController()
@@ -62,7 +72,7 @@ export async function deliver(authorization: string, target: PushTarget, message
         'Authorization': authorization,
         'Content-Encoding': 'aes128gcm',
         'Content-Type': 'application/octet-stream',
-        'TTL': String(PUSH_TTL),
+        'TTL': String(ttlOf(message)),
         'Topic': TOPIC,
         'Urgency': 'high',
       },

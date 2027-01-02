@@ -1,5 +1,5 @@
-import type { ClientFrame, ServerFrame } from '../../shared/chat.ts'
-import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, SOCKET_PING, SOCKET_PONG } from '../../shared/chat.ts'
+import type { ClientFrame, CloseReason, ServerFrame } from '../../shared/chat.ts'
+import { CLOSE_CODES, SOCKET_PING, SOCKET_PONG } from '../../shared/chat.ts'
 
 export type ConnectionState = 'connecting' | 'open' | 'waiting' | 'replaced' | 'ended'
 
@@ -13,10 +13,15 @@ const PING_INTERVAL = 25_000
 const PONG_TIMEOUT = 10_000
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10_000, 30_000]
 
+function reasonOf(code: number): CloseReason | undefined {
+  return (Object.keys(CLOSE_CODES) as CloseReason[]).find(reason => CLOSE_CODES[reason] === code)
+}
+
 export function openConnection(handlers: {
   rev: () => number
   onFrame: (frame: ServerFrame) => void
   onState: (state: ConnectionState) => void
+  onEnded: (reason: CloseReason) => void
 }): ChatConnection {
   let socket: WebSocket | undefined
   let ready = false
@@ -39,15 +44,17 @@ export function openConnection(handlers: {
     }
   }
 
-  function lost(code?: number) {
+  function lost(reason?: CloseReason) {
     release()
     if (stopped)
       return
-    if (code === CLOSE_NOT_ENTERED || code === CLOSE_REPLACED) {
+    if (reason) {
       stopped = true
-      handlers.onState(code === CLOSE_NOT_ENTERED
-        ? 'ended'
-        : 'replaced')
+      handlers.onState(reason === 'replaced'
+        ? 'replaced'
+        : 'ended')
+      if (reason !== 'replaced')
+        handlers.onEnded(reason)
       return
     }
     const delay = RETRY_DELAYS[Math.min(attempts, RETRY_DELAYS.length - 1)]!
@@ -77,7 +84,7 @@ export function openConnection(handlers: {
       url.searchParams.set('rev', String(rev))
     const current = new WebSocket(url)
     socket = current
-    current.onclose = event => lost(event.code)
+    current.onclose = event => lost(reasonOf(event.code))
     current.onmessage = (event) => {
       if (typeof event.data !== 'string')
         return
@@ -94,9 +101,7 @@ export function openConnection(handlers: {
         return
       }
       if (frame.t === 'closed') {
-        lost(frame.reason === 'replaced'
-          ? CLOSE_REPLACED
-          : CLOSE_NOT_ENTERED)
+        lost(frame.reason)
         return
       }
       if (frame.t === 'hello') {
