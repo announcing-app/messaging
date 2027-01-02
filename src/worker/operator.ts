@@ -5,6 +5,7 @@ import { CAPACITY_MAX, CAPACITY_MIN, CODE_NOTE_MAX_LENGTH, CODE_USES_MAX, COMMAN
 import { isLabel } from '../shared/site.ts'
 import { alertOperator } from './creation.ts'
 import { findEntry, removeEntry, setAlias } from './directory.ts'
+import { logProblem } from './log.ts'
 import { readSettings, writeSetting } from './settings.ts'
 import { isObject, parseToken } from './validate.ts'
 
@@ -206,7 +207,7 @@ async function perform(context: OperatorContext, input: Input | undefined): Prom
     return await HANDLERS[input.do as OperatorCommand['do']](context, input)
   }
   catch (error) {
-    console.error('An operator command failed', error)
+    logProblem(`The command ${input.do} failed`, error)
     return refuse('The command failed. The log of the Worker has the reason.')
   }
 }

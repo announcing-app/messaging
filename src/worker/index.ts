@@ -32,6 +32,7 @@ import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { routePath } from 'hono/route'
 import { DELETE_LIMIT, normalizeRoomName, SEALED_ICON_PATTERN, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
 import { CLOSE_CODES, isMessageId, SEALED_MESSAGE_MAX_LENGTH, SEALED_MESSAGE_PATTERN } from '../shared/chat.ts'
 import { isUserId } from '../shared/handle.ts'
@@ -44,6 +45,7 @@ import { networksOf } from './address.ts'
 import { admit, alertOperator, returnCode, tidyCreation } from './creation.ts'
 import { describeDevice } from './device.ts'
 import { addEntry, findEntry, forgetEntries, recallEntry, removeEntry } from './directory.ts'
+import { logProblem } from './log.ts'
 import { roomManifest } from './manifest.ts'
 import { runOperations, tidyOperations } from './operator.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
@@ -299,7 +301,7 @@ async function createRoom(c: Ctx, name: string, location: RoomLocation): Promise
         return { roomId, setupToken: created.value.setupToken }
     }
     catch (error) {
-      console.error(error)
+      logProblem('A room could not be created', error)
     }
     await removeEntry(db, roomId)
   }
@@ -326,7 +328,7 @@ app.post('/api/rooms', async (c) => {
     })
   }
   catch (error) {
-    console.error(error)
+    logProblem('It could not be decided who may create a room', error)
     return failure(c, 'unavailable', 503)
   }
   if (!admission.ok)
@@ -942,6 +944,11 @@ app.post('/api/room/invite/finish', async (c) => {
 })
 
 app.all('/api/*', c => failure(c, 'not_found', 404))
+
+app.onError((error, c) => {
+  logProblem(`${c.req.method} ${routePath(c)} failed`, error)
+  return failure(c, 'unavailable', 503)
+})
 
 export default {
   fetch: app.fetch,

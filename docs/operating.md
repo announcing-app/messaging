@@ -75,6 +75,12 @@ The addresses have to be on another domain than the service, because every subdo
 - A room that nobody but its creator has entered is deleted after 30 days, with a warning a week before.
 - A room in which nobody has written for six months gets a warning, and is deleted one month later if that does not change.
 
+## When rooms stop working
+
+Look at the log of the Worker in the Cloudflare dashboard (**Workers & Pages → messaging → Logs**). Every failure is written there with its reason, and nothing about who was there or what was written.
+
+`Exceeded allowed rows read or written in Durable Objects free tier` means that the free plan of the whole Cloudflare account is used up for today. No room answers until midnight UTC, and then everything goes on by itself. If that happens with ordinary use, the service needs the paid plan.
+
 ## When somebody reports a room
 
 You cannot read what is written in a room, see its images or learn the names of its members. What you can see is listed in [What is protected, and what is not](security.md). What you can do is look at the numbers (`room <room>`), make sure that no further rooms are created (`creation code`), and delete the room. If you need to know what was written, you depend on a member who shows it to you.

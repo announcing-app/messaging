@@ -107,6 +107,19 @@ describe('an entry pass', () => {
   })
 })
 
+describe('a room that cannot answer', () => {
+  it('is reported as unavailable, and the log has the reason but not who asked for what', async () => {
+    const { owner, ownerId, api } = await room()
+    vi.spyOn(Room.prototype, 'icon').mockRejectedValue(new Error('Exceeded allowed rows'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await owner.fetch('GET', `${api}/icons/${ownerId}`)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'unavailable' })
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(log.mock.calls.map(([line]) => line as string)).toEqual(['GET /api/room/icons/:userId failed: Error: Exceeded allowed rows'])
+  })
+})
+
 describe('one member', () => {
   function clock(now: number) {
     vi.useFakeTimers({

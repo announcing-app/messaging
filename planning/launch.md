@@ -14,14 +14,14 @@
 | 通報や問い合わせの窓口 | 規約かポリシーに書く。運営者は Room の中身を読めないので、できるのは削除だけ(`docs/operating.md`) |
 | 最初は誰に使わせるか | 受付を「コードのみ」にして始めると安全(`creation code`) |
 | 公開後の検証環境 | 続けるなら、別に登録したドメインが要る(パスキーがドメインに結びつくため)。続けないなら、`dev` への push は検査だけになる |
-| Cloudflare のプラン | 無料プランでも動く。全部の Room を合わせて 5GB まで、1 日の上限に当たると翌日(日本時間の朝 9 時)まで止まる |
+| Cloudflare のプラン | 無料プランでも動く。全部の Room を合わせて 5GB まで。Room に書き込める行は、アカウント全体で 1 日 10 万行まで(メッセージ 1 件で約 10 行なので、全部の Room を合わせて 1 日 1 万件ほど)。超えると翌日の朝 9 時(日本時間)まで全部の Room が止まる。2027-01-02 に、試験だけで実際に超えた。**検証環境を同じアカウントで続けると、試験が本番の枠を使ってしまう** |
 
 ## 手順
 
 1. **検証環境への反映を止める。** GitHub の変数 `STAGING_BASE_DOMAIN` を空にする。別のドメインで続けるなら、その名前にする。
 2. **検証環境を消す(ユーザーが実行)。** Worker `messaging-staging` と D1 `messaging-staging` を消す。Worker を消すと、中の Room もすべて消え、`messaging.here` が空く。試験用の Room と、試験で作ったパスキーの登録はここで全部なくなる。
 3. **GitHub に環境 `production` を作る。** 使えるブランチは `main` だけにする。シークレットは `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID`、リポジトリの変数は `PRODUCTION_BASE_DOMAIN`(`messaging.here`)。トークンに要る権限は `docs/self-hosting.md`。
-4. **ゾーンの設定を確かめる。** 「常に HTTPS を使用」をオン、TLS は 1.2 以上、Web Analytics、Rocket Loader、メールアドレスの難読化、Zaraz はオフ。
+4. **ゾーンの設定を確かめる。** 「常に HTTPS を使用」と TLS 1.2 以上、Web Analytics のオフは設定済み(2027-01-02)。Rocket Loader、メールアドレスの難読化、Zaraz がオフかを見る。
 5. **反映する。** GitHub の Actions で「Deploy to production」を `main` から起動する。
 6. **運営の設定をする。** Turnstile のウィジェットを作ってキーを設定し、知らせる先と、規約のリンクを設定する。
 7. **確かめる。** 実際の端末で Room を作り、別の人を招待し、通知を受け取る。自動では確かめられないことの一覧は decisions.md「実機で未確認の点」。

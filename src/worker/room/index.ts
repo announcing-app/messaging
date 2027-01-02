@@ -17,6 +17,7 @@ import { CLOSE_CODES, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REA
 import { decodeUserHandle, encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { MESSAGE_OVERHEAD } from '../../shared/images.ts'
 import { SEALED_PREVIEW_PATTERN } from '../../shared/push.ts'
+import { logProblem } from '../log.ts'
 import { deliver } from '../push/deliver.ts'
 import { newVapidKeys, vapidHeader } from '../push/vapid.ts'
 import { hashToken } from '../tokens.ts'
@@ -317,7 +318,7 @@ export class Room extends DurableObject<Env> {
         this.#wake(at)
     }
     catch (error) {
-      console.error(error)
+      logProblem('Notifications could not be sent', error)
       this.#wake(Date.now() + PUSH_FAILURE_DELAY)
     }
     this.#wakeForLife()
@@ -364,7 +365,7 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.deleteAll()
     }
     catch (error) {
-      console.error('A room could not be erased yet', error)
+      logProblem('A room could not be erased yet', error)
       return
     }
     this.#created = false

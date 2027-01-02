@@ -1,6 +1,7 @@
 import type { Room } from './room/index.ts'
 import { ROOM_ID_ALPHABET } from '../shared/subdomain.ts'
 import { removeEntry } from './directory.ts'
+import { logProblem } from './log.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 const CONCURRENCY = 20
@@ -19,7 +20,7 @@ export async function visitRooms(db: D1Database, rooms: DurableObjectNamespace<R
       await removeEntry(db, id)
     }
     catch (error) {
-      console.error(`The room ${id} could not be visited`, error)
+      logProblem(`The room ${id} could not be visited`, error)
     }
   }
 
