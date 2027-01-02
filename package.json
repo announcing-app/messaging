@@ -19,7 +19,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json"
+    "typecheck": "pnpm gen && svelte-check --tsconfig ./tsconfig.client.json && tsc -p tsconfig.sw.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.2.1",
