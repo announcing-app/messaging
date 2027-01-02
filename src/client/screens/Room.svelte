@@ -1,8 +1,11 @@
 <script lang='ts'>
   import type { RoomSession } from '../../shared/api.ts'
+  import type { CloseReason } from '../../shared/chat.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
+  import { speakFor } from '../lib/api.ts'
+  import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
   import { readInviteSecret } from '../lib/invites.ts'
   import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
@@ -20,6 +23,8 @@
 
   const props: { roomId: string, session: RoomSession | null } = $props()
 
+  untrack(() => speakFor(props.roomId, () => location.reload()))
+
   const SETUP_PREFIX = '#setup='
   const INVITE_PREFIX = '#invite='
   let setupToken = $state(location.hash.startsWith(SETUP_PREFIX)
@@ -30,7 +35,7 @@
   let session = $state(untrack(() => props.session))
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
-  let left = $state(false)
+  let farewell = $state<'left' | 'deleted'>()
   let notifications = $state<NotificationState>()
   let showSteps = $state(false)
   let memberChanges = $state(0)
@@ -50,6 +55,8 @@
   function opened() {
     unlocked = true
     clearSetupLink()
+    if (session)
+      renamePasskeys(props.roomId, session.userId, session.roomName)
     resumeNotifications().then(value => notifications = value).catch((error: unknown) => console.error(error))
   }
 
@@ -72,9 +79,9 @@
       location.reload()
   }
 
-  function afterLeaving() {
+  function part(reason: 'left' | 'deleted') {
     forget()
-    left = true
+    farewell = reason
   }
 
   function openSettings(withSteps: boolean) {
@@ -92,11 +99,28 @@
       session = { ...session, admin }
   }
 
-  async function ended() {
+  function showRoomName(roomName: string) {
+    if (!session || session.roomName === roomName)
+      return
+    session = { ...session, roomName }
+    renamePasskeys(props.roomId, session.userId, roomName)
+  }
+
+  async function ended(reason: CloseReason) {
+    if (reason === 'moved') {
+      location.reload()
+      return
+    }
     if (!session)
       return
+    const { userId } = session
     await clearMasterKey().catch(() => {})
-    forget()
+    if (reason !== 'deleted') {
+      forget()
+      return
+    }
+    discardAllPasskeys(props.roomId, userId)
+    part('deleted')
   }
 
   onMount(async () => {
@@ -137,10 +161,17 @@
       {showSteps}
       onNotifications={value => notifications = value}
       onBack={() => view = 'home'}
-      onLeft={afterLeaving}
+      onLeft={() => part('left')}
     />
   {:else if view === 'admin' && session.admin}
-    <Admin roomId={props.roomId} changes={memberChanges} onBack={() => view = 'home'} onRoleLost={withoutRole} onImages={() => view = 'images'} />
+    <Admin
+      roomId={props.roomId}
+      changes={memberChanges}
+      onBack={() => view = 'home'}
+      onRoleLost={withoutRole}
+      onImages={() => view = 'images'}
+      onDeleted={() => ended('deleted')}
+    />
   {:else if view === 'images'}
     <Images roomId={props.roomId} {session} {thumbnails} removed={removedImages} arrivals={imageArrivals} onBack={() => view = 'home'} />
   {/if}
@@ -153,6 +184,7 @@
     onImages={() => view = 'images'}
     onAdmin={() => view = 'admin'}
     onRole={showRole}
+    onRoomName={showRoomName}
     onMembers={() => memberChanges++}
     onImageArrived={() => imageArrivals++}
     onImageRemoved={id => removedImages.add(id)}
@@ -164,8 +196,10 @@
       {/if}
     {/snippet}
   </Chat>
-{:else if left}
+{:else if farewell === 'left'}
   <p data-testid='left'>{m.left_body()}</p>
+{:else if farewell === 'deleted'}
+  <p data-testid='deleted'>{m.deleted_body()}</p>
 {:else if inviteSecret && !session}
   <Join roomId={props.roomId} secret={inviteSecret} onDone={entered} />
 {:else if setupToken && !session}

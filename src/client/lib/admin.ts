@@ -4,12 +4,14 @@ import type {
   CreateInviteRequest,
   MemberRequest,
   RenameMemberRequest,
+  RenameRoomRequest,
   RevokeMemberPassRequest,
   SetJoiningRequest,
   SetPassphraseRequest,
   SetRoleRequest,
 } from '../../shared/api.ts'
 import type { StorageUse } from '../../shared/images.ts'
+import type { PlannedDeletion } from '../../shared/lifetime.ts'
 import type { TextContext } from '../crypto/sealed.ts'
 import { newUserId } from '../../shared/handle.ts'
 import { deriveInviteAccess, inviteIdOf, newInviteSecret, wrapMasterKeyForInvite } from '../crypto/invite.ts'
@@ -24,11 +26,13 @@ export interface Member extends Omit<AdminMember, 'name'> {
 
 export interface AdminView {
   userId: string
+  roomName: string
   passphrase: string | undefined
   joiningPaused: boolean
   members: Member[]
   memberLimit: number
   storage: StorageUse
+  deletion: PlannedDeletion | null
 }
 
 async function roomKey(): Promise<CryptoKey> {
@@ -53,6 +57,7 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
   const key = await roomKey()
   return {
     userId: state.userId,
+    roomName: state.roomName,
     passphrase: await reveal(key, { purpose: 'passphrase', roomId, id: roomId }, state.passphrase),
     joiningPaused: state.joiningPaused,
     members: await Promise.all(state.members.map(async member => ({
@@ -61,11 +66,17 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
     }))),
     memberLimit: state.memberLimit,
     storage: state.storage,
+    deletion: state.deletion,
   }
 }
 
 export async function fetchAdmin(roomId: string): Promise<AdminView> {
   return await view(roomId, await get<AdminState>('/api/room/admin'))
+}
+
+export async function renameRoom(roomId: string, name: string): Promise<AdminView> {
+  const body: RenameRoomRequest = { name }
+  return await view(roomId, await post<AdminState>('/api/room/admin/name', body))
 }
 
 export async function savePassphrase(roomId: string, passphrase: string): Promise<AdminView> {
