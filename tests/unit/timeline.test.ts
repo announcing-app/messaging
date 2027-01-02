@@ -1,6 +1,6 @@
 import type { ChatMessage, ServerFrame } from '../../src/shared/chat.ts'
 import { describe, expect, it } from 'vitest'
-import { applyHello, applyHistory, applyMessage, unreadAfter } from '../../src/client/lib/timeline.ts'
+import { applyHello, applyHistory, applyMessage, isLong, latestOf, unreadAfter } from '../../src/client/lib/timeline.ts'
 
 function message(seq: number, rev = seq, sender = 'a'): ChatMessage {
   return {
@@ -139,6 +139,29 @@ describe('the timeline', () => {
     expect(seqs(older.messages)).toEqual([6, 7, 8, 9])
     expect(older.more).toBe(false)
     expect(applyHistory(older, page)).toBe(older)
+  })
+
+  it('is cut to its latest part when it is long, and loads the rest again from there', () => {
+    const page = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => message(from + index))
+    const full = applyHello(undefined, hello({
+      rev: 200,
+      reset: true,
+      messages: page(1, 200),
+    }))
+    expect(isLong(full)).toBe(false)
+    const long = applyMessage(full, message(201))
+    expect(isLong(long)).toBe(true)
+    const short = latestOf(long)
+    expect(seqs(short.messages)).toEqual(seqs(page(102, 201)))
+    expect(short).toMatchObject({ more: true, rev: 201 })
+    const older = applyHistory(short, {
+      t: 'history',
+      before: 102,
+      messages: page(52, 101),
+      more: true,
+    })
+    expect(seqs(older.messages)).toEqual(seqs(page(52, 201)))
+    expect(applyMessage(short, message(7, 202)).messages).toEqual(short.messages)
   })
 
   it('counts what others wrote after the read position', () => {

@@ -193,6 +193,7 @@ function creationOptions(input: {
 export class Room extends DurableObject<Env> {
   readonly #sql: SqlStorage
   readonly #budget = new Budget()
+  readonly #reading = new Budget()
   #created: boolean
   #alarmAt: number | undefined
 
@@ -262,9 +263,13 @@ export class Room extends DurableObject<Env> {
     catch {
       return
     }
+    if (frame.t === 'read') {
+      if (Number.isSafeInteger(frame.seq) && this.#reading.spend(state.userId, 1, Date.now()))
+        this.#read(socket, state, frame.seq!)
+      return
+    }
     if (!this.#budget.spend(state.userId, 1, Date.now())) {
-      if (frame.t !== 'read')
-        socket.close(1013, 'slow_down')
+      socket.close(1013, 'slow_down')
       return
     }
     if (frame.t === 'send') {
@@ -276,9 +281,6 @@ export class Room extends DurableObject<Env> {
         before: frame.before!,
         ...pageBefore(this.#sql, frame.before),
       })
-    }
-    else if (frame.t === 'read' && Number.isSafeInteger(frame.seq)) {
-      this.#read(socket, state, frame.seq!)
     }
     else if (frame.t === 'react' && isMessageId(frame.id) && (frame.body === null || (typeof frame.body === 'string' && SEALED_REACTION_PATTERN.test(frame.body)))) {
       if (frame.body !== null && !fitsText(this.#sql, frame.body.length, Date.now())) {

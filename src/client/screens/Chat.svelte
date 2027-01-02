@@ -18,7 +18,7 @@
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { sealPreview } from '../crypto/preview.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
-  import { ApiError, errorCode } from '../lib/api.ts'
+  import { errorCode, wasRefused } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { imageLabel } from '../lib/format.ts'
@@ -29,11 +29,12 @@
   import { namesShown, openNames } from '../lib/names.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { showUnread } from '../lib/notifications.ts'
+  import { paced } from '../lib/paced.ts'
   import { watchPresence } from '../lib/presence.ts'
   import { fetchIcon, iconUrl, openPortrait } from '../lib/profile.ts'
   import { isOutdated, refresh } from '../lib/refresh.ts'
   import { openConnection } from '../lib/socket.ts'
-  import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
+  import { applyHello, applyHistory, applyMessage, isLong, latestOf, unreadAfter } from '../lib/timeline.ts'
   import { m } from '../paraglide/messages.js'
   import { getLocale } from '../paraglide/runtime.js'
   import Avatar from './Avatar.svelte'
@@ -163,6 +164,7 @@
   const OLDER_TRIGGER = 300
   const INPUT_MAX_HEIGHT = 160
   const QUIET_MOMENT = 15_000
+  const READ_INTERVAL = 1000
   const COUNTER_FROM = MESSAGE_TEXT_MAX_LENGTH - 200
   const DELIVERY_TOLERANCE = 10 * 60 * 1000
 
@@ -210,6 +212,7 @@
   let entry: Prepared<AuthOptionsResponse> | undefined
   let outdated = false
   const presence = watchPresence(settle)
+  const tellRead = paced(READ_INTERVAL, () => connection?.send({ t: 'read', seq: readSeq }))
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
@@ -495,17 +498,45 @@
       list.scrollTop = list.scrollHeight
   }
 
+  function keepOnly(opened: SvelteMap<string, unknown>, keys: string[]) {
+    const wanted = new Set(keys)
+    for (const key of [
+      ...opened.keys(),
+    ]) {
+      if (!wanted.has(key))
+        opened.delete(key)
+    }
+  }
+
+  async function dropOlder() {
+    if (!timeline || !atBottom || !isLong(timeline))
+      return
+    timeline = latestOf(timeline)
+    const { messages } = timeline
+    keepOnly(contents, messages.map(contentKey))
+    keepOnly(emojis, messages.flatMap(message => message.reactions.map(reaction => reactionKey(message, reaction))))
+    if (unreadFrom !== undefined && unreadFrom < messages[0]!.seq)
+      unreadFrom = undefined
+    if (menu && !messages.some(({ id }) => id === menu?.id))
+      menu = undefined
+    await tick()
+    toBottom()
+  }
+
   function settle() {
     if (!list || !timeline)
       return
     atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < BOTTOM_SLACK
+    if (atBottom && isLong(timeline))
+      queue = queue.then(dropOlder).catch((error: unknown) => console.error(error))
     const first = timeline.messages[0]
     if (first && timeline.more && !loadingOlder && list.scrollTop < OLDER_TRIGGER)
       loadingOlder = connection?.send({ t: 'history', before: first.seq }) ?? false
     const last = timeline.messages.at(-1)
-    if (last && last.seq > readSeq && atBottom && !hidden && presence.present() && connection?.send({ t: 'read', seq: last.seq })) {
+    if (last && last.seq > readSeq && atBottom && !hidden && presence.present()) {
       readSeq = last.seq
       unread = 0
+      tellRead.call()
     }
   }
 
@@ -724,11 +755,11 @@
       change(id, { stored: true })
     }
     catch (error) {
-      const refused = error instanceof ApiError && error.status < 500
+      const code = errorCode(error)
       change(id, {
-        problem: errorCode(error) === 'storage_full'
+        problem: code === 'storage_full'
           ? 'storage_full'
-          : refused
+          : wasRefused(error) && code !== 'slow_down'
           ? 'refused'
           : 'offline',
       })
@@ -889,6 +920,8 @@
     let closed = false
     const seen = () => {
       visible = document.visibilityState === 'visible'
+      if (!visible)
+        tellRead.flush()
       moveOn()
     }
     const rounds = setInterval(moveOn, QUIET_MOMENT)

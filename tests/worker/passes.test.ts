@@ -167,4 +167,34 @@ describe('one member', () => {
     expect((await again.expect('message')).message.id).toBe(id)
     again.close()
   })
+
+  it('can still write after reading a lot', async () => {
+    const start = Date.now()
+    clock(start)
+    const { owner, roomId } = await room()
+    const phone = await connect(owner, roomId)
+    const tablet = await connect(owner, roomId)
+    await phone.expect('hello')
+    await tablet.expect('hello')
+    for (let i = 0; i < 300; i++)
+      phone.send({ t: 'read', seq: 1 })
+    expect(await tablet.expect('read')).toEqual({ t: 'read', seq: 1 })
+    phone.send({
+      t: 'send',
+      id: messageId(),
+      body: sealedBody(),
+    })
+    const { message } = await phone.expect('message')
+    expect((await tablet.expect('message')).message).toEqual(message)
+
+    phone.send({ t: 'read', seq: message.seq })
+    phone.send({ t: 'history', before: 1 })
+    await phone.expect('history')
+    expect(tablet.pending()).toBe(0)
+    clock(start + 10_000)
+    phone.send({ t: 'read', seq: message.seq })
+    expect(await tablet.expect('read')).toEqual({ t: 'read', seq: message.seq })
+    phone.close()
+    tablet.close()
+  })
 })

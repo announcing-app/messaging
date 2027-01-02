@@ -113,13 +113,14 @@ The `verify` skill explains how to read failures.
 ## Messages
 
 - A page talks to its room over one WebSocket, `GET /api/room/socket`. The frames are defined in `src/shared/chat.ts`. The Worker checks the origin and passes the request to the `Room` object, which uses the Hibernation API.
-- One member can only do so much at once (`src/worker/room/budget.ts`). Beyond that a socket is closed with 1013, and a request is answered with `slow_down`. Every new frame or writing method has to spend from that budget.
+- One member can only do so much at once (`src/worker/room/budget.ts`). Beyond that a socket is closed with 1013, and a request is answered with `slow_down`. Every new frame or writing method has to spend from that budget. Telling the room what was read has a budget of its own, so that reading a lively conversation does not use up what the member can write.
 - `hello` carries the identifier of the build. When it differs from the one of the page, the page loads again in a quiet moment (`src/client/lib/refresh.ts`). Pages can stay open for weeks, so the Worker has to understand the version before.
 - A message has a sequence number (`seq`, its place in the conversation). The room has a revision counter (`rev`), which is stamped on a message whenever it changes. A returning page sends the last revision it saw and receives what changed since then. If too much changed, it starts again from the latest page.
 - A reaction is stored on its message. Setting or removing one stamps a new revision on the message and sends the message to every socket, the same way a deletion does.
 - The browser chooses the message identifier, so that a send can be repeated after a reconnect without storing it twice. The sender is always the member of the entry pass, never a value from the frame.
 - A socket belongs to the entry pass it was opened with. When that pass stops being valid, the room sends a `closed` frame and then closes the socket. The frame is required: the close code does not always reach the page (the local preview server does not deliver it).
 - Authenticating again in a browser that holds a pass of the same member renews that pass in place, so its sockets stay open.
+- While the reader is at the end of a long conversation, the page keeps only its latest part (`latestOf` in `src/client/lib/timeline.ts`) and loads the rest again when somebody scrolls back. Whatever the page stores for each message has to be dropped there too (`dropOlder` in `Chat.svelte`), and only from the queue that handles the frames.
 - `src/client/lib/timeline.ts` applies frames to the list of messages without touching the DOM. `src/client/lib/socket.ts` reconnects and reports the connection state. `Chat.svelte` stays mounted behind the settings and admin screens, so the connection and the scroll position survive.
 
 ## Images and storage

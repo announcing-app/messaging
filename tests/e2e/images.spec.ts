@@ -212,6 +212,14 @@ test.describe('images', () => {
     await page.route('**/api/room/images', route => route.abort())
     await page.getByTestId('retry').click()
     await expect(problem).toContainText('This message was not sent.')
+    await page.unroute('**/api/room/images')
+    await page.route('**/api/room/images', route => route.fulfill({
+      status: 429,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'slow_down' }),
+    }))
+    await page.getByTestId('retry').click()
+    await expect(problem).toContainText('This message was not sent.')
     await expect(images(admin.page)).toHaveCount(0)
     await page.unroute('**/api/room/images')
     await page.getByTestId('retry').click()

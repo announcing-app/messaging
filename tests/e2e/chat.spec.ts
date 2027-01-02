@@ -23,6 +23,23 @@ function texts(page: Page) {
   return page.getByTestId('message-text')
 }
 
+async function sendAtOnce(page: Page, texts: string[]): Promise<void> {
+  await page.getByTestId('message-input').evaluate((input: HTMLTextAreaElement, texts) => {
+    for (const text of texts) {
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form!.requestSubmit()
+    }
+  }, texts)
+}
+
+async function scrollBackTo(page: Page, text: string): Promise<void> {
+  await expect(async () => {
+    await page.getByTestId('messages').evaluate(list => list.scrollTo(0, 0))
+    await expect(page.getByText(text, { exact: true })).toBeInViewport({ timeout: 100 })
+  }).toPass()
+}
+
 test.describe('talking', () => {
   test('two members talk, and each sees who wrote what', DEPLOYED, async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Two of us')
@@ -123,6 +140,33 @@ test.describe('talking', () => {
     await member.page.getByTestId('jump-latest').click()
     await expect(texts(member.page).last()).toBeInViewport()
     await expect(member.page.getByTestId('jump-latest')).toHaveCount(0)
+  })
+
+  test('a long conversation does not pile up on the page, and all of it is there when scrolling back', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Very long talk')
+    const all = Array.from({ length: 230 }, (_, index) => `note ${index + 1}.`)
+    await sendMessage(admin.page, all[0]!)
+    await member.page.getByTestId('message-menu').click()
+    await member.page.getByTestId('react').first().click()
+    await sendAtOnce(admin.page, all.slice(1, 115))
+    await expect(texts(member.page)).toHaveText(all.slice(0, 115))
+    await sendAtOnce(member.page, all.slice(115))
+
+    for (const { page } of [admin, member]) {
+      await expect(texts(page).last()).toHaveText('note 230.')
+      await expect(texts(page).last()).toBeInViewport()
+      await expect.poll(() => texts(page).count()).toBeLessThanOrEqual(200)
+      await expect(page.getByTestId('reaction')).toHaveCount(0)
+
+      await scrollBackTo(page, 'note 1.')
+      await expect(texts(page)).toHaveText(all)
+      await expect(page.getByTestId('reaction')).toHaveText(/1$/)
+
+      await page.getByTestId('jump-latest').click()
+      await expect(texts(page)).toHaveText(all.slice(-100))
+      await expect(texts(page).last()).toBeInViewport()
+      await expect(page.getByTestId('jump-latest')).toHaveCount(0)
+    }
   })
 
   test('what arrived while away is marked as new and counted until it is read', async ({ device }) => {
