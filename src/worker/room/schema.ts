@@ -15,7 +15,6 @@ const initial: Migration = (sql) => {
       setup_expires_at INTEGER,
       passphrase TEXT,
       joining_paused INTEGER NOT NULL DEFAULT 0 CHECK (joining_paused IN (0, 1)),
-      rev INTEGER NOT NULL DEFAULT 0,
       used INTEGER NOT NULL DEFAULT 0,
       capacity INTEGER NOT NULL DEFAULT 50000000,
       capacity_fixed INTEGER NOT NULL DEFAULT 0 CHECK (capacity_fixed IN (0, 1)),
@@ -87,7 +86,7 @@ const initial: Migration = (sql) => {
   `)
   sql.exec(`
     CREATE TABLE messages (
-      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      seq INTEGER PRIMARY KEY,
       id TEXT NOT NULL UNIQUE,
       kind TEXT NOT NULL,
       sender TEXT REFERENCES users (id),

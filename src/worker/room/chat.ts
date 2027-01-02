@@ -40,11 +40,7 @@ function toMessage(row: MessageRow): ChatMessage {
 }
 
 export function currentRev(sql: SqlStorage): number {
-  return sql.exec<{ rev: number }>('SELECT rev FROM room').one().rev
-}
-
-function nextRev(sql: SqlStorage): number {
-  return sql.exec<{ rev: number }>('UPDATE room SET rev = rev + 1 RETURNING rev').one().rev
+  return sql.exec<{ rev: number | null }>('SELECT MAX(rev) AS rev FROM messages').one().rev ?? 0
 }
 
 export function findMessage(sql: SqlStorage, id: string): ChatMessage | undefined {
@@ -64,7 +60,7 @@ export function insertMessage(sql: SqlStorage, input: { id: string, sender: stri
     input.kind,
     input.body,
     input.now,
-    nextRev(sql),
+    currentRev(sql) + 1,
   ).one()
   sql.exec('UPDATE users SET wrote_at = ? WHERE id = ? AND wrote_at IS NULL', input.now, input.sender)
   return toMessage(row)
@@ -77,7 +73,7 @@ export function insertSystemMessage(sql: SqlStorage, input: { id: string, kind: 
     input.kind,
     input.target,
     input.now,
-    nextRev(sql),
+    currentRev(sql) + 1,
   ).one()
   if (input.kind === 'joined')
     sql.exec('UPDATE users SET read_seq = ? WHERE id = ? AND read_seq = 0', row.seq, input.target)
@@ -89,7 +85,7 @@ export function deleteMessage(sql: SqlStorage, id: string, by: 'sender' | 'admin
     `UPDATE messages SET body = '', reactions = NULL, deleted_at = ?, deleted_by = ?, rev = ? WHERE id = ? RETURNING ${COLUMNS}`,
     now,
     by,
-    nextRev(sql),
+    currentRev(sql) + 1,
     id,
   ).one()
   sql.exec('DELETE FROM images WHERE seq = ?', row.seq)
@@ -115,7 +111,7 @@ export function setReaction(sql: SqlStorage, id: string, userId: string, body: s
     next.length > 0
       ? JSON.stringify(next)
       : null,
-    nextRev(sql),
+    currentRev(sql) + 1,
     id,
   ).one()
   return toMessage(row)
