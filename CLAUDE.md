@@ -164,8 +164,25 @@ The `verify` skill explains how to read failures.
 - `tests/e2e/distrust.spec.ts` plays a server whose program is honest and whose data is not, `tests/e2e/hostile.spec.ts` a member with changed software, and `tests/e2e/repeat.spec.ts` lost answers and links that are open twice. `tests/e2e/accessibility.spec.ts` looks at every screen with axe, in both colour schemes. Add new screens to it.
 - `operator()` in `tests/e2e/support/operator.ts` runs the real command line tool against the local server. `operate()` in `tests/worker/support/client.ts` runs a command inside the Workers runtime.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
-- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests that are marked `DEPLOYED` against a deployed environment instead of a local server, and all of them with `E2E_ALL=1`. Mark a test only if a deployed environment can show something that the local server cannot. Staging runs on the free plan, which allows 100,000 written rows a day, and the whole suite writes about a quarter of that. When they are used up, no room answers until midnight UTC. Set `E2E_ROOM_CODE` to a code from `pnpm operator --mode staging code --uses 1000 --days 1 --json`. The names of the rooms are written to `test-results/rooms.txt`. CI issues the code itself and deletes the rooms afterwards.
+- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests that are marked `DEPLOYED` against a deployed environment instead of a local server, and all of them with `E2E_ALL=1`. Set `E2E_ROOM_CODE` to a code from `pnpm operator --mode staging code --uses 1000 --days 1 --json`. The names of the rooms are written to `test-results/rooms.txt`. The release check issues the code itself and deletes the rooms afterwards.
 - A milestone is complete when `pnpm check` and CI pass. Never make work wait for a check by a person, such as a test on a real device, and never list one as a to-do. When automation cannot show something, write it down as an unverified assumption and continue.
+
+## When each check runs
+
+| When | What | Who waits for it |
+| --- | --- | --- |
+| While working | What the change touches | |
+| Before a push | `pnpm check`, about two minutes | The push |
+| Push to `dev` | The workflow `CI`: the same checks on a clean machine, in parallel | Nobody. Go on working, and look at the result before opening the pull request |
+| Pull request | The workflow `CI`, two to three minutes | The merge |
+| Before a release | The workflow `Release check`, started by hand on `main`: `CI` once more, and at the same time a deployment to staging with the tests that are marked `DEPLOYED` | The decision to release |
+| Release | The workflow `Deploy to production`, started by hand on `main`. It refuses a commit that has not passed the release check | |
+
+- Nothing is deployed by a push, and no change waits for staging. The local server runs the same runtime as Cloudflare, so it shows what our code does. `Release check` can also be started on `dev`, for a question that only a real environment can answer.
+- A real environment differs in the address and its certificate, in what the zone adds to a page, in cookies and passkeys on a real domain, in sockets and uploads that cross a network, and in the order in which answers arrive. Mark a test `DEPLOYED` only if it covers one of these and no marked test does so yet. About ten are enough.
+- Staging runs on the free plan, which allows 100,000 written rows a day for the whole account. All end-to-end tests together write about a quarter of that. When the rows are used up, no room answers until midnight UTC.
+- An end-to-end test is for what a browser and the server do together. What the server decides alone belongs in `tests/worker`, and a single function in `tests/unit`. Do not test the same thing in two of them.
+- `CI` should answer within three minutes. When it takes longer, add a part to the matrix in `.github/workflows/ci.yml`, or move a test to a lower layer.
 
 ## Environments
 
@@ -174,8 +191,6 @@ The `verify` skill explains how to read failures.
 | Local | `app.localhost` and its subdomains | Recreated for every end-to-end run |
 | Staging | Before launch, the production domain. After launch, a domain registered only for staging | Disposable before launch. After launch kept, so that upgrades run against old rooms |
 | Production | The production domain | Real. Never test against it |
-
-A push to `dev` runs CI and then deploys to staging. Production is deployed from `main` by hand.
 
 The project has not launched. Until the repository owner says that real users exist, nothing deployed needs to survive: a change may break the rules above that protect deployed data (append-only migrations, permanent key formats) if the staging data is reset with it. After launch, staging must move off the production domain and its subdomains, because a passkey is bound to the domain and staging code could otherwise use production passkeys.
 

@@ -17,7 +17,7 @@ While `planning/` exists, it is the source for scope and the place for results:
 
 ## Prepare
 
-1. Confirm that the staging deployment is current: the latest CI run on `dev` finished, including the deploy job and the end-to-end run against staging.
+1. Make sure that staging runs the version to be looked at. A push does not deploy it: start the workflow `Release check` on `main`, or on `dev` for something that is not merged yet, and wait until it has passed.
 2. Decide what to check. Take what the owner asked about, add any open point from the decisions that the current code can settle, and drop anything the automated tests already prove.
 3. Write the steps in Japanese, for the repository owner to follow on their own devices. Keep the whole check to about five minutes.
    - Group steps by device: iPhone (Safari, then the home screen app), Galaxy, Windows.

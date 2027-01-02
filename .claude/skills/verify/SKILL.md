@@ -34,6 +34,10 @@ wait
 
 If Playwright reports a missing browser, run `pnpm e2e:install`. It downloads into `node_modules`, and is needed again after Playwright is upgraded.
 
+CI runs the same checks in parallel: the job `code`, and `e2e` in parts, each with a server of its own. Every part keeps its report as `playwright-report-<number>`. A test that passed only at the second attempt does not fail the run. Look for it with `gh run view <id> --log | grep -E "[0-9]+ flaky"`, and find the reason before merging.
+
+Staging is not part of this. The workflow `Release check` deploys to it and tests there, once before a release. See "When each check runs" in `CLAUDE.md`.
+
 A change is verified only when `pnpm check` passes as a whole. Report a failure with its output. Do not describe a step as passing if it did not run.
 
 ## Read a failure

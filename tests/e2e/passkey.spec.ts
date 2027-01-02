@@ -12,7 +12,7 @@ function handleOf(id: string): string {
 }
 
 test.describe('creating a room', () => {
-  test('the creator makes a room, creates a passkey and is in', DEPLOYED, async ({ device }) => {
+  test('the creator makes a room, creates a passkey and is in', async ({ device }) => {
     const { page, authenticator } = await device()
     const posts: Request[] = []
     page.on('request', (request) => {
@@ -237,7 +237,7 @@ test.describe('entering a room again', () => {
     expect(creator.authenticator.operations).toEqual(['create'])
   })
 
-  test('without the entry pass, one confirmation is enough', DEPLOYED, async ({ device }) => {
+  test('without the entry pass, one confirmation is enough', async ({ device }) => {
     const { page, context, authenticator } = await device()
     await openRoom({ page, context, authenticator }, 'Pass lost')
     await context.clearCookies()
@@ -530,7 +530,7 @@ test.describe('adding a passkey', () => {
 })
 
 test.describe('opening a room from the base domain', () => {
-  test('the chosen passkey leads to its room', DEPLOYED, async ({ device }) => {
+  test('the chosen passkey leads to its room', async ({ device }) => {
     const { page, context, authenticator } = await device()
     const first = await openRoom({ page, context, authenticator }, 'First room')
     const second = await openRoom({ page, context, authenticator }, 'Second room')
