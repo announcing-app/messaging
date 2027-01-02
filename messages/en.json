@@ -3,6 +3,8 @@
   "app_name": "Messaging",
   "loading": "Loading…",
   "load_failed": "Could not load this page. Check your connection and try again.",
+  "load_unavailable": "This service is not available right now. Try again later.",
+  "load_again": "Try again",
   "not_found": "There is nothing at this address. The room was deleted, or the address is wrong.",
   "error_generic": "Something went wrong. Try again.",
   "error_passkeys_missing": "This browser cannot use passkeys. Open this page in Safari, Chrome or Edge.",

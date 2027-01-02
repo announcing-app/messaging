@@ -30,6 +30,32 @@ test.describe('pages', () => {
     await expect(page.getByTestId('base')).toBeVisible()
   })
 
+  test('a page that could not be loaded says why, and can be loaded again', async ({ page }) => {
+    const trouble = page.getByTestId('load-failed')
+    await page.route('**/api/site', route => route.abort())
+    await page.goto(site.base)
+    await expect(trouble).toHaveText('Could not load this page. Check your connection and try again.')
+    await page.unroute('**/api/site')
+    await page.route('**/api/site', route => route.fulfill({
+      status: 503,
+      json: { error: 'unavailable' },
+    }))
+    await page.getByTestId('load-again').click()
+    await expect(trouble).toHaveText('This service is not available right now. Try again later.')
+    await page.unroute('**/api/site')
+    await page.getByTestId('load-again').click()
+    await expect(page.getByTestId('base')).toBeVisible()
+  })
+
+  test('a page that could not be loaded loads by itself once the connection is back', async ({ page }) => {
+    await page.route('**/api/site', route => route.abort())
+    await page.goto(site.base)
+    await expect(page.getByTestId('load-failed')).toBeVisible()
+    await page.unroute('**/api/site')
+    await page.evaluate(() => dispatchEvent(new Event('online')))
+    await expect(page.getByTestId('base')).toBeVisible()
+  })
+
   test.describe('when a file of the app is not there', () => {
     const PAGE = { status: 200, contentType: 'text/html', body: '<!doctype html><title>Messaging</title>' }
     const MINUTE = 60_000

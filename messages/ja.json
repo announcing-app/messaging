@@ -3,6 +3,8 @@
   "app_name": "Messaging",
   "loading": "読み込み中…",
   "load_failed": "ページを読み込めませんでした。通信状況を確認して、もう一度お試しください。",
+  "load_unavailable": "いまはサービスを利用できません。しばらくしてから、もう一度お試しください。",
+  "load_again": "もう一度試す",
   "not_found": "このアドレスには何もありません。Room が削除されたか、アドレスが違います。",
   "error_generic": "うまくいきませんでした。もう一度お試しください。",
   "error_passkeys_missing": "このブラウザではパスキーを使えません。Safari、Chrome、Edge のいずれかで開いてください。",

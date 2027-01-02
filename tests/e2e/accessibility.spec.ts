@@ -66,6 +66,10 @@ test.describe('everybody can use', () => {
     await stranger.page.goto(site.room('k7m2p9xq'))
     await expect(stranger.page.getByTestId('not-found')).toBeVisible()
     await look(stranger.page, 'no such room')
+    await stranger.page.route('**/api/site', route => route.abort())
+    await stranger.page.reload()
+    await expect(stranger.page.getByTestId('load-failed')).toBeVisible()
+    await look(stranger.page, 'page that could not be loaded')
     expect(problems).toEqual([])
   })
 
