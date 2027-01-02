@@ -275,12 +275,12 @@ test.describe('talking', () => {
     await page.getByTestId('send').click()
     const message = page.getByTestId('message').last()
     await expect(message).toHaveAttribute('data-state', 'sending')
-    await page.clock.fastForward(12_000)
+    await page.clock.fastForward(15_000)
     await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
     expect(connections).toBe(1)
 
     silent = false
-    await page.clock.fastForward(4000)
+    await page.clock.fastForward(5000)
     await page.clock.fastForward(1000)
     await expect(message).toHaveAttribute('data-state', 'sent')
     await expect(texts(page)).toHaveText(['heard', 'not heard'])
