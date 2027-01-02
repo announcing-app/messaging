@@ -5,7 +5,7 @@ A group chat that runs entirely in the browser. Each room lives on its own subdo
 ## Stack
 
 - One Cloudflare Worker serves the Svelte 5 single-page app (static assets) and the Hono API under `/api/*`.
-- D1 holds the room directory. Each room's data lives in a SQLite-backed Durable Object (`Room`).
+- D1 holds the room directory, the settings of the operator and the limits on creating rooms. Each room's data lives in a SQLite-backed Durable Object (`Room`).
 - Configuration is `cloudflare.config.ts`, and the CLI is `cf`. This project does not use Wrangler or `wrangler.jsonc`.
 - Vite 8 with `@cloudflare/vite-plugin` 2. The Worker's Vite environment is named `worker`, because the Svelte plugin sets options on the `ssr` environment that the Cloudflare plugin rejects.
 - Paraglide compiles `messages/en.json` and `messages/ja.json` into `src/client/paraglide` (generated, not committed).
@@ -21,6 +21,7 @@ A group chat that runs entirely in the browser. Each room lives on its own subdo
 | `src/shared` | Code used by both sides. No DOM and no Workers APIs |
 | `public` | Files served as they are: icons (rendered by `scripts/render-icons.mjs`) and `recover.js` |
 | `migrations` | D1 migrations. Append only once a migration has been pushed |
+| `scripts` | Command line tools, run by Node. `operator.ts` is the one for operators |
 | `tests/unit` | Vitest in Node |
 | `tests/worker` | Vitest inside the Workers runtime |
 | `tests/e2e` | Playwright |
@@ -40,6 +41,7 @@ A Worker reaches its own Durable Objects through `ctx.exports.Room` (`c.executio
 | `pnpm test` | Vitest, both projects. `pnpm test --project unit` or `--project worker` runs one |
 | `pnpm e2e` | Builds, serves the build on port 4173 with fresh state, and runs Playwright |
 | `pnpm e2e:install` | Downloads the headless Chromium that Playwright needs into `node_modules` |
+| `pnpm operator` | The commands of the operator. Without arguments it lists them |
 | `pnpm check` | Everything above, in order. Run it before pushing |
 
 The `verify` skill explains how to read failures.
@@ -56,6 +58,22 @@ The `verify` skill explains how to read failures.
 - The Worker handles HTTP (cookies, origin check, input validation) and calls the `Room` Durable Object over RPC. Room methods return `{ ok, value }` or `{ ok, error }` instead of throwing. Inside a method, do every `await` first and then read and write SQLite in one synchronous block, because other requests can run during an `await`.
 - A Durable Object is created only for a room listed in D1. Check the directory before calling `getByName`, so that requests to made-up subdomains do not create storage.
 - Do not leave a timer running in the `Room` object. It cannot hibernate until the timer ends, and that includes `AbortSignal.timeout`. Use a timer that is cleared when the work is done.
+
+## Directory and operators
+
+- A room is reached at its permanent name (the random subdomain, which is also its identifier in keys and passkeys) or at one `alias`. Exactly one of the two is its address. The other answers `/api/site` with `moved`, and the page goes on to the address. The cookie, the key and the service worker belong to the address, so a change of address ends every entry pass.
+- The object of a room stores nothing until `create` runs, and deleting it leaves nothing. Every method looks the room up through `#room`, `#roomInSetup` or `#pass`, which find nothing before that and afterwards. A method that reads the tables in another way has to check `#created` itself.
+- Operators have no screen and no secret. `scripts/operator.ts` writes a command into the table `operations` and calls `POST /api/operations`, which makes the Worker run what is waiting (`src/worker/operator.ts`). Being able to write to the database is the whole authority. The endpoint takes no input and reveals nothing, so anybody may call it.
+- What an operator can change while the service runs is a row in the table `settings`, not a variable of the Worker. Without a row, the default in `src/worker/settings.ts` applies.
+- `admit` in `src/worker/creation.ts` decides who may create a room. A valid code lets its holder past everything else. Without one, Turnstile comes first (when the operator has set its keys), then the limit of the network, then the limit of the day. Networks are stored as a keyed hash, and the key is deleted with its day.
+- The script of Turnstile is loaded on the base domain only, and only when it is needed. It must never run on the address of a room, where it could read what is written.
+
+## Lifetime of a room
+
+- `nextStep` in `src/worker/room/lifetime.ts` derives from the stored messages what happens to a room next and when: a warning or its deletion. No date is stored anywhere. The periods are in `src/shared/lifetime.ts`.
+- The object has one alarm, which notifications and the lifetime share. `#wake` only brings it forward, and `alarm` ends by setting it for whatever comes first. The constructor reads it, and sets it when there is none.
+- Deleting closes the room first (`closed_at`, the passes and the sockets), and then removes the directory entry and the storage. If that fails, the alarm repeats it every hour.
+- The capacity grows when it matters: `expandCapacity` runs before every comparison with it and before it is shown. `capacity_fixed` means that an operator has chosen it.
 
 ## Keys
 
@@ -93,7 +111,7 @@ The `verify` skill explains how to read failures.
 ## Notifications and the home screen
 
 - A push subscription belongs to the entry pass it was made with and is deleted with it, so everything that ends a pass also ends its notifications.
-- After a message, the `Room` object sets its alarm, and the alarm sends one push to each device, about the newest unread message. What is waiting is derived from `users.read_seq` and `push_subscriptions.notified_seq`; there is no list to keep in step. A member with an open socket first gets `READ_GRACE` to read the message. The page marks messages as read only while somebody is there: it is visible and had input in the last two minutes (`src/client/lib/presence.ts`). The alarm is shared: whatever else uses it later must take part in choosing the next wake-up in `#sendPushes`.
+- After a message, the `Room` object sets its alarm, and the alarm sends one push to each device, about the newest unread message. What is waiting is derived from `users.read_seq` and `push_subscriptions.notified_seq`; there is no list to keep in step. A member with an open socket first gets `READ_GRACE` to read the message. The page marks messages as read only while somebody is there: it is visible and had input in the last two minutes (`src/client/lib/presence.ts`). The alarm is shared with the lifetime of the room.
 - The sender's browser seals the preview and sends it along with the message. The `previews` table keeps it only until every device has been told.
 - The push is encrypted for the device (`src/worker/push/encrypt.ts`, RFC 8291) and padded, so that every push has the same size. Each room has its own VAPID key. The signed token is stored and reused for hours, because Apple asks senders not to renew it more than once an hour.
 - The payload is a declarative push message with `mutable: true`. Safari hands it to the service worker as `event.notification`, accepts only a replacement that has `navigate`, and shows the message's own `body` (a fixed text chosen by the subscribing browser) if the service worker fails. Other browsers hand over the same JSON as `event.data`.
@@ -112,8 +130,10 @@ The `verify` skill explains how to read failures.
 - `tests/support/push/core.ts` is a push service that checks the sender's token and decrypts what arrives, written independently of the code under test. Workers tests replace `fetch` with it. In Playwright, `pushableDevice()` opens a device whose subscriptions lead to it, and passes each push on to the service worker. Headless Chromium cannot show notifications, so `showNotification` is replaced, and `push.texts()` returns what would be on the screen. These tests are skipped against a deployed environment, which cannot reach the push service.
 - In Playwright, `page.routeWebSocket` cuts and restores the chat connection (`tests/e2e/chat.spec.ts`). The same file checks that no frame, request or local state file contains what was written.
 - A test that checks that something readable is absent from sealed data must search for a long text, or for one with a character that base64url does not have (`"prf`, not `prf`). A word of three or four letters matches random ciphertext by chance sooner or later.
+- End-to-end tests create rooms with `createRoom`, which uses a creation code (`E2E_ROOM_CODE`), so that the limits do not apply. `tests/e2e/support/setup.ts` issues it. `creation.spec.ts` changes the settings of the whole local service meanwhile, so a test that fills in the form itself can fail.
+- `operator()` in `tests/e2e/support/operator.ts` runs the real command line tool against the local server. `operate()` in `tests/worker/support/client.ts` runs a command inside the Workers runtime.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
-- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server.
+- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server. Set `E2E_ROOM_CODE` to a code from `pnpm operator --mode staging code --uses 1000 --days 1 --json`. The names of the rooms are written to `test-results/rooms.txt`. CI issues the code itself and deletes the rooms afterwards.
 - A milestone is complete when `pnpm check` and CI pass. Never make work wait for a check by a person, such as a test on a real device, and never list one as a to-do. When automation cannot show something, write it down as an unverified assumption and continue.
 
 ## Environments
