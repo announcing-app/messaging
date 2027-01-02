@@ -131,4 +131,4 @@ The project has not launched. Until the repository owner says that real users ex
 ## Git
 
 - Work on `dev`. Commit and push small working steps. Never rewrite its history.
-- At the end of a milestone, cut a branch from `main`, arrange the changes from `dev` into readable commits, and open a pull request that explains the reasoning. The repository owner merges it. Then merge `main` back into `dev`.
+- At the end of a milestone, cut a branch from `main`, arrange the changes from `dev` into readable commits, and open a pull request that explains the reasoning. Once its CI has passed, merge it with a merge commit, without asking: the repository owner has given standing permission for this repository. Then merge `main` back into `dev`.

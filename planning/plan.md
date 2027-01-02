@@ -21,7 +21,8 @@
 
 - 作業は `dev` ブランチで行う。動く単位で細かくコミットし、その都度 push する(データの保全のため)。履歴は整っていなくてよい。
 - 段階が終わったら PR をまとめる。main から PR 用のブランチを切り、`dev` の内容を読みやすい単位に整理して載せ、経緯を PR に書く。
-- PR のマージはユーザーが行うか、その都度ユーザーが指示する。方法は「Create a merge commit」(整理したコミットと、段階の区切りを main に残すため)。マージ後は main を `dev` に取り込む。
+- PR のマージは Claude が行う。確認は要らない(2027-01-02 にユーザーが許可。このリポジトリだけ)。CI が通ってから行い、やり直しで通った試験(flaky)があれば先に原因を調べる。方法は「Create a merge commit」(整理したコミットと、段階の区切りを main に残すため)。マージ後は main を `dev` に取り込む。
+- マージのコマンドは `GH_TOKEN="$(gh auth token --user suzulabo)" gh pr merge <番号> --repo announcing-app/messaging --merge` を、単独で実行する。グローバル設定では `gh pr merge` が確認の対象なので、`.claude/settings.local.json`(Git の管理外)のフックが、この形だけを自動で許可している。ほかの形(`--admin`、`--squash`、`--delete-branch`、ほかのコマンドとの組み合わせ)では確認が出る。PR を閉じる操作は、これまでどおりユーザーの指示があったときだけ。
 - `dev` の履歴は書き換えない(強制 push をしない)。整理は PR 用のブランチの側で行う。
 - planning/ と prf-test/ は main に入れない。
 - GitHub への書き込みは `suzulabo` で行う。push はこのリポジトリの `.git/config` に設定済み(clone し直したら再設定が要る)。
