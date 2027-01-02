@@ -1,6 +1,9 @@
 import type { AuthenticationJSON, CreationOptionsJSON, CredentialDescriptorJSON, RegistrationJSON, RequestOptionsJSON } from '../../shared/api.ts'
+import type { KeyBinding } from '../crypto/master.ts'
 import { fromBase64Url, randomBytes, toBase64Url } from '../../shared/base64url.ts'
+import { encodeUserHandle } from '../../shared/handle.ts'
 import { PRF_SALT } from '../crypto/master.ts'
+import { BASE_DOMAIN } from './domain.ts'
 
 export type PasskeyFailure = 'cancelled' | 'excluded' | 'unsupported' | 'failed'
 
@@ -15,6 +18,8 @@ export interface UsedPasskey {
   userHandle: ArrayBuffer | undefined
   prf: ArrayBuffer | undefined
 }
+
+type PasskeyRequest = Pick<RequestOptionsJSON, 'challenge' | 'allowCredentials'>
 
 const PRF_INPUT = {
   prf: {
@@ -73,10 +78,12 @@ export function passkeyFailure(error: unknown): PasskeyFailure {
   return 'failed'
 }
 
-export async function createPasskey(options: CreationOptionsJSON): Promise<CreatedPasskey> {
+export async function createPasskey(options: CreationOptionsJSON, member: KeyBinding): Promise<CreatedPasskey> {
+  if (options.user.id !== encodeUserHandle(member))
+    throw new TypeError('This passkey would belong to somebody else')
   const credential = await navigator.credentials.create({
     publicKey: {
-      rp: options.rp,
+      rp: { id: BASE_DOMAIN, name: options.rp.name },
       user: {
         id: fromBase64Url(options.user.id),
         name: options.user.name,
@@ -84,7 +91,7 @@ export async function createPasskey(options: CreationOptionsJSON): Promise<Creat
       },
       challenge: fromBase64Url(options.challenge),
       pubKeyCredParams: options.pubKeyCredParams,
-      authenticatorSelection: options.authenticatorSelection,
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
       excludeCredentials: descriptors(options.excludeCredentials),
       extensions: PRF_INPUT,
     },
@@ -110,12 +117,12 @@ export async function createPasskey(options: CreationOptionsJSON): Promise<Creat
   }
 }
 
-export async function usePasskey(options: RequestOptionsJSON, extensions: { prf: boolean } = { prf: true }): Promise<UsedPasskey> {
+export async function usePasskey(options: PasskeyRequest, extensions: { prf: boolean } = { prf: true }): Promise<UsedPasskey> {
   const credential = await navigator.credentials.get({
     publicKey: {
-      rpId: options.rpId,
+      rpId: BASE_DOMAIN,
       challenge: fromBase64Url(options.challenge),
-      userVerification: options.userVerification,
+      userVerification: 'required',
       allowCredentials: descriptors(options.allowCredentials),
       extensions: extensions.prf
         ? PRF_INPUT
@@ -146,11 +153,9 @@ export async function usePasskey(options: RequestOptionsJSON, extensions: { prf:
   }
 }
 
-export function localRequest(rpId: string, allowCredentials: CredentialDescriptorJSON[] = []): RequestOptionsJSON {
+export function localRequest(allowCredentials: CredentialDescriptorJSON[] = []): PasskeyRequest {
   return {
-    rpId,
     challenge: toBase64Url(randomBytes(32)),
-    userVerification: 'required',
     allowCredentials,
   }
 }

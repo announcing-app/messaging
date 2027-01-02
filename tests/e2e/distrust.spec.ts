@@ -1,7 +1,8 @@
 import type { Page } from '@playwright/test'
 import type { ChatMessage, ServerFrame } from '../../src/shared/chat.ts'
+import { encodeUserHandle, newUserId } from '../../src/shared/handle.ts'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, inviteMember, join, openAdmin, openRoom, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, forgetKey, inviteMember, join, openAdmin, openRoom, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { picture, sendPictures } from './support/pictures.ts'
 import { site } from './support/site.ts'
 
@@ -42,6 +43,72 @@ test.describe('a browser does not take the word of the server', () => {
     expect([
       ...new Set(visited),
     ]).toEqual([new URL(site.room('k7m2p9xq')).host])
+  })
+
+  test('for having moved away from the base domain, or for being somewhere else', async ({ device }) => {
+    const { page } = await device()
+    const visited: string[] = []
+    page.on('request', request => visited.push(new URL(request.url()).host))
+    const room = {
+      kind: 'room',
+      roomId: 'k7m2p9xq',
+      session: null,
+      legal: { terms: null, privacy: null },
+    }
+    for (const [address, answer] of [
+      [
+        site.base,
+        { kind: 'moved', label: 'elsewhere' },
+      ],
+      [site.base, room],
+      [
+        site.room('k7m2p9xq'),
+        {
+          ...room,
+          kind: 'base',
+        },
+      ],
+    ] as const) {
+      await page.route('**/api/site', route => route.fulfill({ json: answer }))
+      await page.goto(address)
+      await expect(page.getByTestId('load-failed'), `${answer.kind} at ${address}`).toBeVisible()
+      await page.unroute('**/api/site')
+      await page.goto('about:blank')
+    }
+    expect(new Set(visited)).toEqual(new Set([new URL(site.base).host, new URL(site.room('k7m2p9xq')).host]))
+  })
+
+  test('for whom a new passkey belongs to', async ({ device }) => {
+    const phone = await device()
+    const room = await openRoom(phone, 'Name tags')
+    const laptop = await device({
+      hybrid: [phone.authenticator],
+    })
+    const { page } = laptop
+    await page.goto(room.url)
+    await page.getByTestId('enter-room').click()
+    await page.getByTestId('open-settings').click()
+    await page.route('**/api/room/passkeys/options', async (route) => {
+      const answer = await (await route.fetch()).json() as { userId: string, options: { user: object } }
+      const userId = newUserId()
+      await route.fulfill({
+        json: {
+          ...answer,
+          userId,
+          options: {
+            ...answer.options,
+            user: {
+              ...answer.options.user,
+              id: encodeUserHandle({ roomId: room.id, userId }),
+            },
+          },
+        },
+      })
+    })
+    await page.getByTestId('add-passkey').click()
+    await expect(page.getByTestId('notice')).toBeVisible()
+    await expect(page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 1 of 5')
+    expect(laptop.authenticator.operations).toEqual([])
   })
 
   test('for the address of a legal document', async ({ device }) => {
@@ -185,6 +252,37 @@ test.describe('two people at one computer', () => {
     await awake.goto('about:blank')
     await awake.goto(forHana)
     await expect(awake.getByTestId('home')).toBeVisible()
+  })
+
+  test('are told apart also when the browser has lost the key of the first', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Tablet', PASSPHRASE)
+    const forHana = await inviteMember(admin.page, 'Hana')
+    const forBen = await inviteMember(admin.page, 'Ben')
+    const { page, authenticator } = await device()
+    await join({
+      page,
+      authenticator,
+      context: page.context(),
+    }, forHana, PASSPHRASE)
+    await page.goto('about:blank')
+    await page.goto(forBen)
+    await expect(page.getByTestId('clash')).toBeVisible()
+    await forgetKey(page)
+    await page.reload()
+    await expect(page.getByTestId('clash')).toContainText('another member is in this room')
+    await page.getByTestId('clash-stay').click()
+    await expect(page.getByTestId('enter')).toContainText('Enter Tablet')
+    expect(new URL(page.url()).hash).toBe('')
+
+    await page.goto('about:blank')
+    await page.goto(forBen)
+    await page.getByTestId('clash-change').click()
+    await page.getByTestId('passphrase').fill(PASSPHRASE)
+    await page.getByTestId('check-passphrase').click()
+    await page.getByTestId('create-passkey').click()
+    await sendMessage(page, 'Ben was here')
+    expect(authenticator.credentials()).toHaveLength(2)
   })
 
   test('can sign out of it', async ({ device }) => {

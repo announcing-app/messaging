@@ -392,11 +392,11 @@ describe('registering from an invitation', () => {
     const { admin, roomId, origin } = await roomWithPassphrase()
     const created = await invite(admin, roomId)
     const guest = new Browser()
-    const finish = (credential: unknown) => guest.post<ApiErrorBody>(`${origin}/api/room/invite/finish`, {
+    const finish = (credential: unknown, wrappedKey: unknown = WRAPPED_KEY) => guest.post<ApiErrorBody>(`${origin}/api/room/invite/finish`, {
       inviteId: created.inviteId,
       verifier: created.verifier,
       credential,
-      wrappedKey: WRAPPED_KEY,
+      wrappedKey,
     })
     const opened = await openInvite(guest, roomId, created)
 
@@ -429,7 +429,11 @@ describe('registering from an invitation', () => {
       expect(reply.body).toEqual({ error: 'bad_request' })
     }
     expect((await finish(credential)).status).toBe(200)
-    expect((await finish(credential)).body).toEqual({ error: 'invite_unavailable' })
+    expect((await finish(credential, {
+      keyVersion: 1,
+      data: 'x'.repeat(80),
+    })).body).toEqual({ error: 'invite_unavailable' })
+    expect((await finish(await new SoftAuthenticator().create(origin, opened.body.options))).body).toEqual({ error: 'invite_unavailable' })
     expect((await adminState(admin, roomId)).body.members[1]).toMatchObject({ status: 'active', invite: null })
   })
 

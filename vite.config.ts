@@ -74,10 +74,13 @@ function translations() {
   })
 }
 
-export default defineConfig(({ command, mode }) => ({
-  define: {
-    __BUILD__: JSON.stringify(process.env.BUILD_ID),
-  },
+export default defineConfig(({ command, mode, isPreview }) => ({
+  define: isPreview
+    ? {}
+    : {
+        __BUILD__: JSON.stringify(process.env.BUILD_ID),
+        __BASE_DOMAIN__: JSON.stringify(baseDomainFor(mode, process.env.BASE_DOMAIN).toLowerCase()),
+      },
   plugins: [
     translations(),
     svelte(),

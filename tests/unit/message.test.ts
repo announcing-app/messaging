@@ -89,6 +89,8 @@ describe('sealed messages', () => {
       '{"text":"x"}',
       '{"text":"x","at":"1"}',
       '{"text":"x","at":0}',
+      '{"text":"x","at":8640000000000001}',
+      '{"text":"x","at":9000000000000000}',
       '{"text":"","at":1}',
       '{"at":1}',
     ])
@@ -101,6 +103,8 @@ describe('sealed messages', () => {
     await expect(openMessage(key, binding, await seal(key, context, padded('not json')))).rejects.toThrow()
     await expect(openMessage(key, binding, await seal(key, context, utf8('{"text":"x","at":1}')))).rejects.toThrow(/Malformed/)
     expect(await openMessage(key, binding, await seal(key, context, padded('{"text":"ok","at":1,"later":1}')))).toEqual({ text: 'ok', at: 1 })
+    const { at: last } = await openMessage(key, binding, await seal(key, context, padded('{"text":"ok","at":8640000000000000}')))
+    expect(() => new Intl.DateTimeFormat('en').format(last)).not.toThrow()
   })
 
   it('use a key for this one message, in the documented layout', async () => {

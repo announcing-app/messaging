@@ -4,7 +4,7 @@
   import Notice from './Notice.svelte'
 
   const { name, onStay, onSignedOut }: {
-    name: string
+    name: string | undefined
     onStay: () => void
     onSignedOut: () => void
   } = $props()
@@ -28,12 +28,18 @@
 
 <div class='screen' data-testid='clash'>
   <h1>{m.clash_title()}</h1>
-  <p>{m.clash_body({ name })}</p>
+  <p>{name === undefined
+    ? m.clash_body_unnamed()
+    : m.clash_body({ name })}</p>
   {#if failed}
     <Notice>{m.error_generic()}</Notice>
   {/if}
-  <button type='button' data-testid='clash-stay' disabled={busy} onclick={onStay}>{m.clash_stay({ name })}</button>
-  <button type='button' class='secondary' data-testid='clash-change' disabled={busy} onclick={change}>{m.clash_change({ name })}</button>
+  <button type='button' data-testid='clash-stay' disabled={busy} onclick={onStay}>{name === undefined
+    ? m.clash_stay_unnamed()
+    : m.clash_stay({ name })}</button>
+  <button type='button' class='secondary' data-testid='clash-change' disabled={busy} onclick={change}>{name === undefined
+    ? m.clash_change_unnamed()
+    : m.clash_change({ name })}</button>
 </div>
 
 <style>

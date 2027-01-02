@@ -1,12 +1,20 @@
 import type { ImageType } from '../../shared/images.ts'
 
-export interface ImageHeader {
+type Bytes = Uint8Array<ArrayBuffer>
+
+interface ImageHeader {
   type: ImageType
   width: number
   height: number
 }
 
-type Bytes = Uint8Array<ArrayBuffer>
+interface OpenedImage extends ImageHeader {
+  parts: Bytes[]
+}
+
+const JPEG_FRAMES = [0xC0, 0xC1, 0xC2]
+const JPEG_TABLES = [0xC4, 0xDB, 0xDD]
+const JPEG_SCAN = 0xDA
 
 function textAt(bytes: Bytes, start: number): string {
   return String.fromCharCode(...bytes.subarray(start, start + 4))
@@ -42,27 +50,62 @@ function readWebp(bytes: Bytes, view: DataView): ImageHeader | undefined {
     : undefined
 }
 
-function readJpeg(bytes: Bytes, view: DataView): ImageHeader | undefined {
+function namedAt(bytes: Bytes, start: number, name: string): boolean {
+  return [...name].every((character, index) => bytes[start + index] === character.charCodeAt(0))
+}
+
+function isNeeded(bytes: Bytes, offset: number, marker: number): boolean {
+  return JPEG_TABLES.includes(marker)
+    || JPEG_FRAMES.includes(marker)
+    || (marker === 0xE0 && namedAt(bytes, offset + 4, 'JFIF'))
+    || (marker === 0xE2 && namedAt(bytes, offset + 4, 'ICC_PROFILE'))
+    || (marker === 0xEE && namedAt(bytes, offset + 4, 'Adobe'))
+}
+
+function isNote(marker: number): boolean {
+  return marker === 0xFE || (marker >= 0xE0 && marker <= 0xEF)
+}
+
+function readJpeg(bytes: Bytes, view: DataView): OpenedImage | undefined {
+  const kept = [
+    bytes.subarray(0, 2),
+  ]
+  let size: { width: number, height: number } | undefined
   let offset = 2
-  while (bytes[offset] === 0xFF) {
-    const marker = bytes[offset + 1]!
-    if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
-      return {
-        type: 'image/jpeg',
+  while (view.getUint8(offset) === 0xFF) {
+    const marker = view.getUint8(offset + 1)
+    const end = offset + 2 + view.getUint16(offset + 2)
+    if (marker === JPEG_SCAN) {
+      kept.push(bytes.subarray(offset))
+      return size && { type: 'image/jpeg', ...size, parts: kept }
+    }
+    if (JPEG_FRAMES.includes(marker)) {
+      if (size)
+        return undefined
+      size = {
         width: view.getUint16(offset + 7),
         height: view.getUint16(offset + 5),
       }
     }
-    offset += 2 + view.getUint16(offset + 2)
+    if (isNeeded(bytes, offset, marker))
+      kept.push(bytes.subarray(offset, end))
+    else if (!isNote(marker))
+      return undefined
+    offset = end
   }
   return undefined
 }
 
-export function readImageHeader(bytes: Bytes): ImageHeader | undefined {
+export function readImage(bytes: Bytes): OpenedImage | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   try {
-    if (textAt(bytes, 0) === 'RIFF' && textAt(bytes, 8) === 'WEBP')
-      return readWebp(bytes, view)
+    if (textAt(bytes, 0) === 'RIFF' && textAt(bytes, 8) === 'WEBP') {
+      const header = readWebp(bytes, view)
+      return header && {
+        ...header,
+        parts: [bytes],
+      }
+    }
     return view.getUint16(0) === 0xFFD8
       ? readJpeg(bytes, view)
       : undefined
@@ -72,8 +115,9 @@ export function readImageHeader(bytes: Bytes): ImageHeader | undefined {
   }
 }
 
-export function checkImage(bytes: Bytes, type: ImageType, side: number): void {
-  const header = readImageHeader(bytes)
-  if (!header || header.type !== type || Math.min(header.width, header.height) < 1 || Math.max(header.width, header.height) > side)
+export function checkImage(bytes: Bytes, type: ImageType, side: number): Bytes[] {
+  const image = readImage(bytes)
+  if (!image || image.type !== type || Math.min(image.width, image.height) < 1 || Math.max(image.width, image.height) > side)
     throw new TypeError('This is not an image of the expected kind')
+  return image.parts
 }

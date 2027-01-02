@@ -1,22 +1,23 @@
 <script lang='ts'>
   import type { RoomSession, SetupOptionsResponse } from '../../shared/api.ts'
-  import type { Prepared } from '../lib/entry.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onMount } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName } from '../../shared/api.ts'
   import { NOTICE_PERIOD, QUIET_PERIOD } from '../../shared/lifetime.ts'
   import { ApiError, wasRefused } from '../lib/api.ts'
-  import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
+  import { discardPasskey, finishSetup, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
-  import { passkeysAvailable } from '../lib/passkey.ts'
+  import { createPasskey, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Notice from './Notice.svelte'
+  import UsedLink from './UsedLink.svelte'
 
-  const { roomId, setupToken, onDone, onUnsure }: {
+  const { roomId, setupToken, onDone, onUnsure, onUsed }: {
     roomId: string
     setupToken: string
     onDone: (session: RoomSession) => void
     onUnsure: () => void
+    onUsed: () => void
   } = $props()
 
   type Phase = 'loading' | 'ready' | 'working' | 'confirm' | 'unavailable'
@@ -29,7 +30,7 @@
   let roomName = $state<string>()
   let name = $state('')
   let chosenName = ''
-  let setup: Prepared<SetupOptionsResponse> | undefined
+  let setup: SetupOptionsResponse | undefined
   let created: CreatedPasskey | undefined
 
   function failed(error: unknown) {
@@ -45,19 +46,17 @@
     phase = 'ready'
   }
 
-  function storeUnsupported(current: SetupOptionsResponse, passkey: CreatedPasskey) {
-    discardPasskey(current.options.rp.id, passkey)
+  function storeUnsupported(passkey: CreatedPasskey) {
+    discardPasskey(passkey)
     created = undefined
     message = m.setup_store_unsupported()
     phase = 'ready'
   }
 
   async function prepare(): Promise<SetupOptionsResponse> {
-    if (!isFresh(setup)) {
-      setup = await prepareSetup(setupToken)
-      roomName = setup.value.roomName
-    }
-    return setup.value
+    setup = await prepareSetup(setupToken)
+    roomName = setup.roomName
+    return setup
   }
 
   async function finish(current: SetupOptionsResponse, passkey: CreatedPasskey, keyMaterial: ArrayBuffer) {
@@ -72,23 +71,25 @@
       }))
     }
     catch (error) {
-      if (wasRefused(error))
-        failed(error)
-      else
+      if (!wasRefused(error)) {
         onUnsure()
+        return
+      }
+      discardPasskey(passkey)
+      failed(error)
     }
   }
 
   async function confirm() {
     if (!setup || !created)
       return
-    const current = setup.value
+    const current = setup
     const passkey = created
     message = undefined
     phase = 'working'
     let keyMaterial: ArrayBuffer | undefined
     try {
-      keyMaterial = await readKeyMaterial(current.options.rp.id, passkey)
+      keyMaterial = await readKeyMaterial(passkey)
     }
     catch (error) {
       message = passkeyNotice(error, m.error_passkey_cancelled())
@@ -96,7 +97,7 @@
       return
     }
     if (!keyMaterial)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     await finish(current, passkey, keyMaterial)
   }
 
@@ -116,19 +117,15 @@
     let passkey: CreatedPasskey
     try {
       current = await prepare()
-      passkey = await createCreatorPasskey(current)
+      passkey = await createPasskey(current.options, { roomId, userId: current.userId })
     }
     catch (error) {
-      const keep = !(error instanceof ApiError)
-      const kept = setup
       failed(error)
-      if (keep)
-        setup = kept
       return
     }
     created = passkey
     if (!passkey.prfEnabled)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     if (passkey.prf)
       return await finish(current, passkey, passkey.prf)
     await confirm()
@@ -147,7 +144,7 @@
 
 <div class='screen' data-testid='setup' data-phase={phase}>
   {#if phase === 'unavailable'}
-    <Notice>{m.setup_unavailable()}</Notice>
+    <UsedLink reason={m.setup_unavailable()} onEnter={onUsed} />
   {:else}
     <header>
       {#if roomName}

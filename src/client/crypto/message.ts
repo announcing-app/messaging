@@ -14,9 +14,10 @@ export interface MessageContent {
 }
 
 const BLOCK = 64
+const LATEST_TIME = 8.64e15
 
-function isTime(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) > 0
+export function isTime(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= LATEST_TIME
 }
 
 function contextOf(binding: MessageBinding) {

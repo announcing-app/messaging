@@ -326,26 +326,22 @@ export interface ApiErrorBody {
   remaining?: number
 }
 
-export function normalizeMemberName(input: unknown): string | undefined {
+const UNWELCOME = /[\p{Cc}\p{Co}\p{Cs}\u202A-\u202E\u2066-\u2069]/u
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\s\u2800]/gu
+
+function normalizeName(input: unknown, maxLength: number): string | undefined {
   if (typeof input !== 'string')
     return undefined
   const name = input.normalize('NFC').replace(/\s+/gu, ' ').trim()
-  const length = [...name].length
-  if (length === 0 || length > MEMBER_NAME_MAX_LENGTH)
-    return undefined
-  if (/[\p{Cc}\p{Co}\p{Cs}\p{Cn}\u202A-\u202E\u2066-\u2069]/u.test(name))
-    return undefined
-  return name
+  return [...name].length <= maxLength && !UNWELCOME.test(name) && name.replace(INVISIBLE, '') !== ''
+    ? name
+    : undefined
+}
+
+export function normalizeMemberName(input: unknown): string | undefined {
+  return normalizeName(input, MEMBER_NAME_MAX_LENGTH)
 }
 
 export function normalizeRoomName(input: unknown): string | undefined {
-  if (typeof input !== 'string')
-    return undefined
-  const name = input.normalize('NFC').replace(/\s+/gu, ' ').trim()
-  const length = [...name].length
-  if (length === 0 || length > ROOM_NAME_MAX_LENGTH)
-    return undefined
-  if (/[\p{Cc}\p{Co}\p{Cs}\p{Cn}\u202A-\u202E\u2066-\u2069]/u.test(name))
-    return undefined
-  return name
+  return normalizeName(input, ROOM_NAME_MAX_LENGTH)
 }

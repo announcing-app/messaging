@@ -18,9 +18,18 @@ function bindingData(binding: KeyBinding, keyVersion: number): Uint8Array<ArrayB
   return utf8(`messaging/v1/master-key|${keyVersion}|${binding.roomId}|${binding.userId}`)
 }
 
+function isOverwritten(secret: BufferSource): boolean {
+  const bytes = secret instanceof ArrayBuffer
+    ? new Uint8Array(secret)
+    : new Uint8Array(secret.buffer, secret.byteOffset, secret.byteLength)
+  return bytes.every(byte => byte === 0)
+}
+
 async function wrappingKey(prf: BufferSource): Promise<CryptoKey> {
   if (prf.byteLength !== PRF_LENGTH)
     throw new TypeError('Unexpected PRF output length')
+  if (isOverwritten(prf))
+    throw new TypeError('The PRF output has already been overwritten')
   const material = await crypto.subtle.importKey('raw', prf, 'HKDF', false, ['deriveKey'])
   return await crypto.subtle.deriveKey(
     {
@@ -36,15 +45,20 @@ async function wrappingKey(prf: BufferSource): Promise<CryptoKey> {
   )
 }
 
-export async function importMasterKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+function checkMasterKey(raw: Uint8Array<ArrayBuffer>): void {
   if (raw.byteLength !== MASTER_KEY_LENGTH)
     throw new TypeError('Unexpected master key length')
+  if (isOverwritten(raw))
+    throw new TypeError('The master key has already been overwritten')
+}
+
+export async function importMasterKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  checkMasterKey(raw)
   return await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey'])
 }
 
 export async function encryptMasterKey(raw: Uint8Array<ArrayBuffer>, key: CryptoKey, additionalData: Uint8Array<ArrayBuffer>): Promise<WrappedKey> {
-  if (raw.byteLength !== MASTER_KEY_LENGTH)
-    throw new TypeError('Unexpected master key length')
+  checkMasterKey(raw)
   const iv = randomBytes(IV_LENGTH)
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, raw))
   const data = new Uint8Array(iv.length + ciphertext.length)

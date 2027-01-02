@@ -4,7 +4,7 @@
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { speakAs, speakFor } from '../lib/api.ts'
+  import { speakAs, speakFor, wasRefused } from '../lib/api.ts'
   import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
   import { peekInvite, readInviteSecret } from '../lib/invites.ts'
@@ -40,7 +40,8 @@
   let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
   let farewell = $state<'left' | 'deleted'>()
   let unsure = $state(false)
-  let clash = $state<string>()
+  let clash = $state<{ name: string | undefined }>()
+  let keepLink = false
   let notifications = $state<NotificationState>()
   let showSteps = $state(false)
   let memberChanges = $state(0)
@@ -61,7 +62,8 @@
     unlocked = true
     unsure = false
     clash = undefined
-    clearSetupLink()
+    if (!keepLink)
+      clearSetupLink()
     if (session) {
       speakAs(session.userId)
       renamePasskeys(props.roomId, session.userId, session.roomName)
@@ -89,6 +91,19 @@
   async function signedOut() {
     await clearMasterKey().catch(() => {})
     forget()
+  }
+
+  function withoutLink() {
+    history.replaceState(null, '', location.pathname)
+    location.reload()
+  }
+
+  function stay() {
+    clash = undefined
+    if (unlocked)
+      opened()
+    else
+      clearSetupLink()
   }
 
   function followLink() {
@@ -124,21 +139,26 @@
     saveRoomName(roomName).catch((error: unknown) => console.error(error))
   }
 
-  async function ownName(userId: string): Promise<string> {
+  async function ownName(userId: string): Promise<string | undefined> {
     const key = await loadMasterKey(props.roomId, userId)
-    const profile = await fetchProfile()
-    return (key && fullName(await openNames(key, props.roomId, { userId, ...profile }))) ?? m.chat_a_member()
+    return key && fullName(await openNames(key, props.roomId, {
+      userId,
+      ...await fetchProfile(),
+    }))
   }
 
-  async function findClash(): Promise<string | undefined> {
+  async function lookForClash() {
     if (!session || !inviteSecret)
-      return undefined
+      return
     try {
       await peekInvite(inviteSecret)
-      return await ownName(session.userId)
     }
-    catch {
-      return undefined
+    catch (error) {
+      keepLink = !wasRefused(error)
+      return
+    }
+    clash = {
+      name: await ownName(session.userId).catch(() => undefined),
     }
   }
 
@@ -166,7 +186,7 @@
         await forgetNotifications()
       }
       const key = await loadMasterKey(props.roomId, session?.userId)
-      clash = key && await findClash()
+      await lookForClash()
       unlocked = key !== undefined
     }
     catch {
@@ -190,8 +210,8 @@
 
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
-{:else if session && unlocked && clash !== undefined}
-  <Clash name={clash} onStay={opened} onSignedOut={signedOut} />
+{:else if session && clash}
+  <Clash name={clash.name} onStay={stay} onSignedOut={signedOut} />
 {:else if session && unlocked}
   {#if view === 'settings'}
     <Settings
@@ -243,9 +263,9 @@
 {:else if farewell === 'deleted'}
   <h1 data-testid='deleted'>{m.deleted_body()}</h1>
 {:else if inviteSecret && !session && !unsure}
-  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} onUnsure={() => unsure = true} />
+  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} onUnsure={() => unsure = true} onUsed={withoutLink} />
 {:else if setupToken && !session && !unsure}
-  <Setup roomId={props.roomId} {setupToken} onDone={entered} onUnsure={() => unsure = true} />
+  <Setup roomId={props.roomId} {setupToken} onDone={entered} onUnsure={() => unsure = true} onUsed={withoutLink} />
 {:else}
   <Enter roomId={props.roomId} {session} {unsure} onSession={value => session = value} onDone={entered} onAgain={() => unsure = false} />
 {/if}

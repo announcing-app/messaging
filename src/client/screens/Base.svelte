@@ -93,9 +93,9 @@
     openMessage = undefined
     busy = true
     try {
-      const room = await findRoom(location.hostname)
+      const room = await findRoom()
       if (room.kind === 'found') {
-        location.assign(roomUrl(room.label, location.hostname))
+        location.assign(roomUrl(room.label))
         return
       }
       openMessage = room.kind === 'deleted'
@@ -122,7 +122,7 @@
         challenge: token,
       }
       const room = await post<CreateRoomResponse>('/api/rooms', body)
-      location.assign(`${roomUrl(room.roomId, location.hostname)}#setup=${room.setupToken}`)
+      location.assign(`${roomUrl(room.roomId)}#setup=${room.setupToken}`)
     }
     catch (error) {
       const refusal = errorCode(error)

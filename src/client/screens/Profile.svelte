@@ -4,7 +4,7 @@
   import { sealDisplayName, sealIcon } from '../crypto/profile.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
   import { openNames } from '../lib/names.ts'
-  import { fetchProfile, iconUrl, makeIcon, openPortrait, saveProfile } from '../lib/profile.ts'
+  import { fetchProfile, makeIcon, openPortrait, saveProfile } from '../lib/profile.ts'
   import { m } from '../paraglide/messages.js'
   import Avatar from './Avatar.svelte'
   import Notice from './Notice.svelte'
@@ -27,10 +27,10 @@
 
   const binding = $derived({ roomId, userId })
 
-  function show(image: Uint8Array<ArrayBuffer> | undefined) {
+  function show(image: Blob | undefined) {
     if (picture)
       URL.revokeObjectURL(picture)
-    picture = image && iconUrl(image)
+    picture = image && URL.createObjectURL(image)
   }
 
   async function run(action: (roomKey: CryptoKey) => Promise<void>) {
@@ -82,7 +82,7 @@
     await run(async (roomKey) => {
       const image = await makeIcon(file)
       await saveProfile({ icon: await sealIcon(roomKey, binding, image) })
-      show(image)
+      show(new Blob([image], { type: 'image/jpeg' }))
     })
   }
 
@@ -93,7 +93,7 @@
     })
   }
 
-  async function openedPicture(roomKey: CryptoKey, icon: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  async function openedPicture(roomKey: CryptoKey, icon: string): Promise<Blob | undefined> {
     try {
       return await openPortrait(roomKey, binding, icon)
     }

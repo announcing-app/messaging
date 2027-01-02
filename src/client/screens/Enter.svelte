@@ -40,11 +40,10 @@
     otherRoom = undefined
     busy = true
     try {
-      const current = await prepare()
-      const result = await enterRoom(roomId, current)
+      const result = await enterRoom(roomId, await prepare())
       if (result.kind === 'other_room') {
         message = m.enter_other_room()
-        otherRoom = roomUrl(result.roomId, current.options.rpId)
+        otherRoom = roomUrl(result.roomId)
       }
       else {
         entry = undefined

@@ -1,5 +1,5 @@
 <script lang='ts'>
-  import type { AddPasskeyOptionsResponse, LegalLinks, PasskeysResponse, PassSummary } from '../../shared/api.ts'
+  import type { LegalLinks, PasskeysResponse, PassSummary } from '../../shared/api.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
@@ -33,7 +33,6 @@
 
   interface Pending {
     masterKey: Uint8Array<ArrayBuffer>
-    addition: AddPasskeyOptionsResponse
     created: CreatedPasskey
   }
 
@@ -66,13 +65,18 @@
 
   async function finish(current: Pending, keyMaterial: ArrayBuffer) {
     try {
-      passkeys = await finishAddition({ roomId, ...current, keyMaterial })
+      passkeys = await finishAddition({
+        roomId,
+        userId,
+        ...current,
+        keyMaterial,
+      })
       added = true
       stop(undefined)
     }
     catch (error) {
       if (wasRefused(error)) {
-        discardPasskey(current.addition.options.rp.id, current.created)
+        discardPasskey(current.created)
         stop(apiNotice(error))
         return
       }
@@ -82,7 +86,7 @@
   }
 
   function storeUnsupported(current: Pending) {
-    discardPasskey(current.addition.options.rp.id, current.created)
+    discardPasskey(current.created)
     stop(m.setup_store_unsupported())
   }
 
@@ -94,11 +98,15 @@
     phase = 'working'
     let keyMaterial: ArrayBuffer | undefined
     try {
-      keyMaterial = await readKeyMaterial(current.addition.options.rp.id, current.created)
+      keyMaterial = await readKeyMaterial(current.created)
     }
     catch (error) {
       message = passkeyNotice(error, m.error_passkey_cancelled())
       phase = 'confirm'
+      return
+    }
+    if (gone) {
+      discardPasskey(current.created)
       return
     }
     if (!keyMaterial)
@@ -125,11 +133,9 @@
     if (gone || !masterKey)
       return stop(m.enter_locked())
 
-    let addition: AddPasskeyOptionsResponse
     let created: CreatedPasskey
     try {
-      addition = await prepareAddition()
-      created = await createPasskey(addition.options)
+      created = await createPasskey((await prepareAddition()).options, { roomId, userId })
     }
     catch (error) {
       masterKey.fill(0)
@@ -142,9 +148,10 @@
 
     if (gone) {
       masterKey.fill(0)
+      discardPasskey(created)
       return
     }
-    pending = { masterKey, addition, created }
+    pending = { masterKey, created }
     if (!created.prfEnabled)
       return storeUnsupported(pending)
     if (created.prf)
@@ -181,6 +188,8 @@
   onDestroy(() => {
     gone = true
     pending?.masterKey.fill(0)
+    if (pending && phase === 'confirm')
+      discardPasskey(pending.created)
   })
 </script>
 

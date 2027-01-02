@@ -5,7 +5,7 @@ export const PUSH_P256DH_PATTERN = /^B[\w-]{86}$/
 export const PUSH_AUTH_PATTERN = /^[\w-]{22}$/
 export const PUSH_FALLBACK_MAX_LENGTH = 100
 export const PREVIEW_MAX_LENGTH = 100
-export const SEALED_PREVIEW_PATTERN = /^[\w-]{574}$/
+export const SEALED_PREVIEW_PATTERN = /^[\w-]{584}$/
 
 export interface PushKeyResponse {
   publicKey: string

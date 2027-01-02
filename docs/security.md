@@ -26,12 +26,14 @@ Each room has one random 256-bit master key. It is made in the browser of the pe
 
 - **A passkey opens it.** A passkey can compute a secret that no other passkey can, after the device has checked a fingerprint, a face or a PIN (the PRF extension of WebAuthn). From that secret the browser derives a key with HKDF-SHA-256, and encrypts the master key with it (AES-256-GCM). The server keeps one such copy for each passkey.
 - **Every piece of data has its own key**, derived from the master key with HKDF-SHA-256. Messages, images, names and reactions are encrypted with AES-256-GCM. The room, the sender and the identifier of the message are part of what is authenticated, so the server cannot present a message as somebody else's or move it elsewhere.
-- **The time of writing is inside the message.** When it does not match the time at which the server says the message arrived, both are shown.
+- **The time of writing is inside the message and the notification.** When it does not match the time at which the server says the message arrived, both are shown. A notification says when it was written, unless that was just now.
 - **The browser keeps the master key** in a form that scripts can use but not read out, together with the room and the member it belongs to. It is removed when a member signs out, leaves, is suspended, or the room is deleted.
 
 ## Signing in
 
 There are no accounts. Every member has a passkey for each room, and the server checks its signature, the origin of the page and that the device has verified the person. A passkey contains random identifiers and the name of the room, and no personal data. The server cannot tell from the passkeys that members of two rooms are the same person.
+
+Members can choose a display name. Everybody sees the username that an admin gave them next to it, so that nobody can pass for somebody else.
 
 After that, the browser holds an entry pass: a random value in a cookie that scripts cannot read and that is sent only to this one room. The server stores a hash of it. A member has at most ten, can see them in the settings, and can end each of them, also the one of the browser in front of them. Admins can end those of others. What an admin does, and adding a passkey, needs a confirmation with a passkey that is not older than ten minutes.
 

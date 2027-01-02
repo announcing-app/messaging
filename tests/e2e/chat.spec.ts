@@ -251,6 +251,37 @@ test.describe('talking', () => {
     await expect(texts(member.page)).toHaveText(everything)
   })
 
+  test('what could not be sent before midnight does not hold up what comes after it', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'New year')
+    const { page } = member
+    const day = 24 * 60 * 60 * 1000
+    await page.clock.setFixedTime(new Date(Date.now() - day))
+    let silent = true
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      const server = route.connectToServer()
+      route.onMessage((data) => {
+        if (!silent || data === 'ping')
+          server.send(data)
+      })
+      server.onMessage(data => route.send(String(data).replaceAll(/"kind":"joined".*?"sentAt":(\d+)/g, (found, at: string) =>
+        found.replace(at, String(Number(at) - day)))))
+    })
+    await page.reload()
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await page.getByTestId('message-input').fill('See you next year')
+    await page.getByTestId('send').click()
+    await expect(page.getByTestId('message').last()).toHaveAttribute('data-state', 'sending')
+    await sendMessage(admin.page, 'Happy new year')
+    await expect(texts(page)).toHaveText(['Happy new year', 'See you next year'])
+    await expect(page.getByTestId('day')).toHaveCount(3)
+    await sendMessage(admin.page, 'And a good one')
+    await expect(texts(page)).toHaveText(['Happy new year', 'And a good one', 'See you next year'])
+
+    silent = false
+    await page.reload()
+    await expect(texts(page)).toHaveText(['Happy new year', 'And a good one'])
+  })
+
   test('a connection that no longer answers is replaced, and nothing that was written is lost', async ({ device }) => {
     const owner = await device()
     const { page } = owner
@@ -316,6 +347,11 @@ test.describe('talking', () => {
     await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
     let loads = 0
     page.on('load', () => loads++)
+    const expectNoReload = async () => {
+      await page.clock.fastForward(60_000)
+      await page.waitForTimeout(500)
+      expect(loads).toBe(0)
+    }
     await page.clock.fastForward(60_000)
 
     build = 'next'
@@ -324,11 +360,15 @@ test.describe('talking', () => {
     await expect(page.getByTestId('home')).not.toHaveAttribute('data-link', 'open')
     await page.clock.fastForward(5000)
     await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
-    await page.clock.fastForward(60_000)
+    await expectNoReload()
     await expect(page.getByTestId('message-input')).toHaveValue('half a thought')
-    expect(loads).toBe(0)
 
     await page.getByTestId('message-input').fill('')
+    const opened = page.waitForEvent('filechooser')
+    await page.getByTestId('choose-images').click()
+    await opened
+    await expectNoReload()
+    await page.getByTestId('image-input').dispatchEvent('cancel')
     await page.clock.fastForward(60_000)
     await expect.poll(() => loads).toBe(1)
     await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
@@ -557,7 +597,7 @@ test.describe('talking', () => {
 
     await backToChat(admin.page)
     await expect(texts(admin.page)).toHaveText(['I was here'])
-    await expect(admin.page.getByTestId('message-sender')).toHaveText('HanaSuspended')
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Hana Suspended')
     await expect(admin.page.getByTestId('system-message')).toHaveText(['Hana joined.', 'Hana was suspended.'])
     await sendMessage(admin.page, 'still here')
   })

@@ -6,6 +6,7 @@
   import type { MessageBinding } from '../crypto/message.ts'
   import type { Prepared } from '../lib/entry.ts'
   import type { Picture, SealedImage } from '../lib/images.ts'
+  import type { OpenedNames } from '../lib/names.ts'
   import type { ChatConnection, ConnectionState } from '../lib/socket.ts'
   import type { Thumbnails } from '../lib/thumbnails.ts'
   import type { Timeline } from '../lib/timeline.ts'
@@ -21,17 +22,17 @@
   import { errorCode, refusedForGood } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
-  import { imageLabel } from '../lib/format.ts'
+  import { DELIVERY_TOLERANCE, formatMoment, imageLabel } from '../lib/format.ts'
   import { prepareImage, sealPrepared, sendImage } from '../lib/images.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
   import { linkify } from '../lib/linkify.ts'
   import { deleteMessages } from '../lib/messages.ts'
-  import { namesShown, openNames } from '../lib/names.ts'
+  import { fullName, openNames, shownNames } from '../lib/names.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { showUnread } from '../lib/notifications.ts'
   import { paced } from '../lib/paced.ts'
   import { watchPresence } from '../lib/presence.ts'
-  import { fetchIcon, iconUrl, openPortrait } from '../lib/profile.ts'
+  import { fetchIcon, openPortrait } from '../lib/profile.ts'
   import { isOutdated, refresh } from '../lib/refresh.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, isLong, latestOf, unreadAfter } from '../lib/timeline.ts'
@@ -105,6 +106,7 @@
       key: string
       mine: boolean
       name: string | undefined
+      username: string | undefined
       sender: string
       label: string | undefined
       icon: string | undefined
@@ -171,7 +173,6 @@
   const QUIET_MOMENT = 15_000
   const READ_INTERVAL = 1000
   const COUNTER_FROM = MESSAGE_TEXT_MAX_LENGTH - 200
-  const DELIVERY_TOLERANCE = 10 * 60 * 1000
 
   const timeFormat = new Intl.DateTimeFormat(getLocale(), { hour: 'numeric', minute: '2-digit' })
   const dayFormat = new Intl.DateTimeFormat(getLocale(), {
@@ -180,12 +181,11 @@
     day: 'numeric',
     weekday: 'short',
   })
-  const momentFormat = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
   const numberFormat = new Intl.NumberFormat(getLocale())
 
   const pageTitle = document.title
   const contents = new SvelteMap<string, Content>()
-  const names = new SvelteMap<string, string>()
+  const names = new SvelteMap<string, OpenedNames>()
   const icons = new SvelteMap<string, { version: number, url: string }>()
   let loadingIcons = Promise.resolve()
   const emojis = new SvelteMap<string, string | undefined>()
@@ -216,6 +216,7 @@
   let viewed = $state.raw<{ picture: Picture, label: string }>()
   let entry: Prepared<AuthOptionsResponse> | undefined
   let outdated = false
+  let choosing = false
   const presence = watchPresence(settle)
   const tellRead = paced(READ_INTERVAL, () => connection?.send({ t: 'read', seq: readSeq }))
 
@@ -251,8 +252,11 @@
   function systemText(kind: SystemKind, target: string | null | undefined, at: number): string | undefined {
     if (isDeletionNotice(kind))
       return deletionText(kind, deletionTime(kind, at))
+    const known = target
+      ? names.get(target)
+      : undefined
     return Object.hasOwn(SYSTEM_TEXT, kind)
-      ? SYSTEM_TEXT[kind]({ name: (target && names.get(target)) || m.chat_a_member() })
+      ? SYSTEM_TEXT[kind]({ name: (known && fullName(known)) ?? m.chat_a_member() })
       : undefined
   }
 
@@ -303,7 +307,7 @@
         previous = undefined
         result.push({
           kind: 'day',
-          key: `day ${dayKey}`,
+          key: `day ${entry.id}`,
           label: dayFormat.format(date),
         })
       }
@@ -314,30 +318,27 @@
           result.push({ kind: 'system', key: entry.id, text })
         return
       }
-      const member = entry.sender === null
-        ? undefined
-        : byId.get(entry.sender)
+      const sender = entry.sender ?? ''
+      const known = names.get(sender)
+      const shown = known && shownNames(known)
       result.push({
         kind: 'message',
         key: entry.id,
         mine,
         name: mine || previous === entry.sender
           ? undefined
-          : (entry.sender !== null && names.get(entry.sender)) || m.member_unnamed(),
-        sender: entry.sender ?? '',
-        label: entry.sender === null
-          ? undefined
-          : names.get(entry.sender),
-        icon: entry.sender === null
-          ? undefined
-          : icons.get(entry.sender)?.url,
-        suspended: member?.status === 'suspended',
+          : shown?.name ?? m.member_unnamed(),
+        username: shown?.username,
+        sender,
+        label: shown?.name,
+        icon: icons.get(sender)?.url,
+        suspended: byId.get(sender)?.status === 'suspended',
         text: entry.text,
         image: entry.image,
         time: timeFormat.format(date),
         written: entry.written !== undefined && Math.abs(entry.at - entry.written) > DELIVERY_TOLERANCE
           ? m.chat_written({
-            date: momentFormat.format(entry.written),
+            date: formatMoment(entry.written),
           })
           : undefined,
         state: entry.state,
@@ -454,15 +455,8 @@
     const roomKey = key
     if (!roomKey)
       return
-    const shown = namesShown(new Map(await Promise.all(current.map(async member =>
-      [member.userId, await openNames(roomKey, roomId, member)] as const))))
-    for (const { userId } of current) {
-      const name = shown.get(userId)
-      if (name === undefined)
-        names.delete(userId)
-      else
-        names.set(userId, name)
-    }
+    await Promise.all(current.map(async member =>
+      names.set(member.userId, await openNames(roomKey, roomId, member))))
   }
 
   function dropIcon(userId: string) {
@@ -490,7 +484,7 @@
           dropIcon(userId)
           icons.set(userId, {
             version: reply.version,
-            url: iconUrl(image),
+            url: URL.createObjectURL(image),
           })
         }
         catch {}
@@ -552,8 +546,8 @@
   }
 
   function moveOn() {
-    const idle = visible && !hidden && atBottom && !menu && !viewed && draft === '' && outgoing.length === 0
-    if (outdated && idle && presence.untouchedFor() > QUIET_MOMENT)
+    const busy = choosing || menu || viewed || draft !== '' || outgoing.length > 0 || getSelection()?.type === 'Range'
+    if (outdated && visible && !hidden && atBottom && !busy && presence.untouchedFor() > QUIET_MOMENT)
       refresh()
   }
 
@@ -694,7 +688,7 @@
       id,
       at,
       body: await sealMessage(roomKey, binding, { text, at }),
-      preview: await sealPreview(roomKey, binding, text),
+      preview: await sealPreview(roomKey, binding, { text, at }),
       text,
     }
     outgoing = [
@@ -769,7 +763,13 @@
     uploading = uploading.then(() => upload(id)).catch((error: unknown) => console.error(error))
   }
 
+  function openPicker() {
+    choosing = true
+    picker?.click()
+  }
+
   function chooseImages() {
+    choosing = false
     const files = [
       ...picker?.files ?? [],
     ]
@@ -1033,7 +1033,13 @@
                 {#if row.name !== undefined}
                   <span class='face'><Avatar userId={row.sender} name={row.label} src={row.icon} /></span>
                   <p class='sender' data-testid='message-sender'>
-                    {row.name}{#if row.suspended}<span class='status'>{m.member_suspended()}</span>{/if}
+                    <span class='name'>{row.name}</span>
+                    {#if row.username}
+                      <span data-testid='message-username'>{row.username}</span>
+                    {/if}
+                    {#if row.suspended}
+                      <span class='status'>{m.member_suspended()}</span>
+                    {/if}
                   </p>
                 {/if}
                 <div class='line'>
@@ -1179,8 +1185,8 @@
     {#if notice}
       <p class='notice' role='alert' data-testid='chat-notice'>{notice}</p>
     {/if}
-    <input type='file' accept='image/*' multiple hidden bind:this={picker} data-testid='image-input' onchange={chooseImages} />
-    <button type='button' class='secondary icon' aria-label={m.chat_send_images()} disabled={!timeline} data-testid='choose-images' onclick={() => picker?.click()}>
+    <input type='file' accept='image/*' multiple hidden bind:this={picker} data-testid='image-input' onchange={chooseImages} oncancel={() => choosing = false} />
+    <button type='button' class='secondary icon' aria-label={m.chat_send_images()} disabled={!timeline} data-testid='choose-images' onclick={openPicker}>
       <svg viewBox='0 0 24 24' aria-hidden='true'>
         <path d='M12 5v14M5 12h14' />
       </svg>
@@ -1387,14 +1393,21 @@
   }
 
   .sender {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
     margin: 0.5rem 0 0.125rem;
     color: var(--color-text-muted);
     font-size: 0.75rem;
     overflow-wrap: anywhere;
   }
 
+  .name {
+    color: var(--color-text);
+    font-weight: 600;
+  }
+
   .status {
-    margin-left: 0.5rem;
     padding: 0 0.375rem;
     border: 1px solid var(--color-border);
     border-radius: 0.5rem;

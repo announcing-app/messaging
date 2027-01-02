@@ -5,8 +5,8 @@ import { SEALED_IMAGE_MAX_SIZE, SEALED_OVERHEAD, SEALED_THUMBNAIL_MAX_SIZE } fro
 import { openImage, sealImage, sealImageInfo } from '../crypto/image.ts'
 import { sealPreview } from '../crypto/preview.ts'
 import { get, getBytes, postForm } from './api.ts'
-import { checkImage } from './image-header.ts'
 import { loadMasterKey } from './keystore.ts'
+import { safeImage } from './safe-image.ts'
 
 const IMAGE_SIDE = 2048
 const THUMBNAIL_SIDE = 480
@@ -122,7 +122,7 @@ async function bytesOf(blob: Blob): Promise<Bytes> {
 export async function sealPrepared(key: CryptoKey, binding: MessageBinding, prepared: PreparedImage, at: number): Promise<SealedImage> {
   return {
     body: await sealImageInfo(key, binding, { image: prepared.info, at }),
-    preview: await sealPreview(key, binding, ''),
+    preview: await sealPreview(key, binding, { text: '', at }),
     image: await sealImage(key, 'image', binding, await bytesOf(prepared.image)),
     thumbnail: await sealImage(key, 'thumbnail', binding, await bytesOf(prepared.thumbnail)),
   }
@@ -153,8 +153,7 @@ export async function openPicture(roomId: string, purpose: 'image' | 'thumbnail'
     ? `${IMAGES_PATH}/${id}`
     : `${IMAGES_PATH}/${id}/thumbnail`)
   const image = await openImage(key, purpose, { roomId, sender, id }, sealed)
-  checkImage(image, type, purpose === 'image'
+  return await safeImage(image, type, purpose === 'image'
     ? IMAGE_SIDE
     : THUMBNAIL_SIDE)
-  return new Blob([image], { type })
 }

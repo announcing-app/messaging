@@ -26,7 +26,7 @@ import {
   setPassphrase,
 } from './support/client.ts'
 
-const PREVIEW = 'v'.repeat(574)
+const PREVIEW = 'v'.repeat(584)
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
 

@@ -1,6 +1,7 @@
 import { normalizeMemberName } from '../../shared/api.ts'
 import { openDisplayName } from '../crypto/profile.ts'
 import { unsealText } from '../crypto/sealed.ts'
+import { m } from '../paraglide/messages.js'
 
 export interface SealedNames {
   userId: string
@@ -11,6 +12,11 @@ export interface SealedNames {
 export interface OpenedNames {
   username: string | undefined
   displayName: string | undefined
+}
+
+export interface ShownNames {
+  name: string
+  username: string | undefined
 }
 
 async function opened(open: () => Promise<string>): Promise<string | undefined> {
@@ -34,34 +40,18 @@ export async function openNames(key: CryptoKey, roomId: string, { userId, name, 
   }
 }
 
-export function fullName({ username, displayName }: OpenedNames): string | undefined {
-  return username && displayName && username !== displayName
-    ? `${displayName} (${username})`
-    : displayName ?? username
+export function shownNames({ username, displayName }: OpenedNames): ShownNames | undefined {
+  if (displayName === undefined || displayName === username) {
+    return username === undefined
+      ? undefined
+      : { name: username, username: undefined }
+  }
+  return { name: displayName, username: username ?? m.member_unnamed() }
 }
 
-function lookalike(name: string): string {
-  return name.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}\p{P}]/gu, '')
-}
-
-export function namesShown(members: Map<string, OpenedNames>): Map<string, string> {
-  const owners = new Map<string, Set<string>>()
-  for (const [userId, { username, displayName }] of members) {
-    for (const name of [username, displayName]) {
-      if (name === undefined)
-        continue
-      const look = lookalike(name)
-      owners.set(look, (owners.get(look) ?? new Set()).add(userId))
-    }
-  }
-  const shown = new Map<string, string>()
-  for (const [userId, names] of members) {
-    const short = names.displayName ?? names.username
-    if (short === undefined)
-      continue
-    shown.set(userId, owners.get(lookalike(short))!.size > 1
-      ? fullName(names)!
-      : short)
-  }
-  return shown
+export function fullName(names: OpenedNames): string | undefined {
+  const shown = shownNames(names)
+  return shown?.username === undefined
+    ? shown?.name
+    : `${shown.name} (${shown.username})`
 }

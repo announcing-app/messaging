@@ -5,24 +5,26 @@
   import { onDestroy, onMount } from 'svelte'
   import { PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { ApiError, wasRefused } from '../lib/api.ts'
-  import { discardPasskey, isFresh, readKeyMaterial } from '../lib/entry.ts'
+  import { ApiError, errorCode, wasRefused } from '../lib/api.ts'
+  import { discardPasskey, readKeyMaterial } from '../lib/entry.ts'
   import { finishInvite, openInvite, peekInvite, refreshInvite } from '../lib/invites.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { createPasskey, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Legal from './Legal.svelte'
   import Notice from './Notice.svelte'
+  import UsedLink from './UsedLink.svelte'
 
-  const { roomId, secret, legal, onDone, onUnsure }: {
+  const { roomId, secret, legal, onDone, onUnsure, onUsed }: {
     roomId: string
     secret: string
     legal: LegalLinks
     onDone: (session: RoomSession) => void
     onUnsure: () => void
+    onUsed: () => void
   } = $props()
 
-  type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable' | 'paused'
+  type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable' | 'paused' | 'unreachable'
 
   const available = passkeysAvailable()
   let phase = $state<Phase>('loading')
@@ -91,8 +93,8 @@
     }
   }
 
-  function storeUnsupported(current: OpenedInvite, passkey: CreatedPasskey) {
-    discardPasskey(current.creation.value.options.rp.id, passkey)
+  function storeUnsupported(passkey: CreatedPasskey) {
+    discardPasskey(passkey)
     created = undefined
     message = m.setup_store_unsupported()
     phase = 'passkey'
@@ -113,7 +115,7 @@
         onUnsure()
         return
       }
-      discardPasskey(current.creation.value.options.rp.id, passkey)
+      discardPasskey(passkey)
       created = undefined
       refused(error, 'passkey')
     }
@@ -128,7 +130,7 @@
     phase = 'working'
     let keyMaterial: ArrayBuffer | undefined
     try {
-      keyMaterial = await readKeyMaterial(current.creation.value.options.rp.id, passkey)
+      keyMaterial = await readKeyMaterial(passkey)
     }
     catch (error) {
       message = passkeyNotice(error, m.error_passkey_cancelled())
@@ -136,7 +138,7 @@
       return
     }
     if (!keyMaterial)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     await finish(current, passkey, keyMaterial)
   }
 
@@ -148,22 +150,22 @@
     phase = 'working'
     let passkey: CreatedPasskey
     try {
-      if (!isFresh(current.creation))
-        await refreshInvite(current)
-      passkey = await createPasskey(current.creation.value.options)
+      await refreshInvite(current)
+      passkey = await createPasskey(current.creation.options, { roomId, userId: current.userId })
     }
     catch (error) {
       return refused(error, 'passkey')
     }
     created = passkey
     if (!passkey.prfEnabled)
-      return storeUnsupported(current, passkey)
+      return storeUnsupported(passkey)
     if (passkey.prf)
       return await finish(current, passkey, passkey.prf)
     await confirm()
   }
 
-  onMount(async () => {
+  async function peek() {
+    phase = 'loading'
     try {
       const peeked = await peekInvite(secret)
       link = peeked.link
@@ -171,11 +173,16 @@
       phase = 'passphrase'
     }
     catch (error) {
-      phase = error instanceof ApiError && error.code === 'joining_paused'
+      const code = errorCode(error)
+      phase = code === 'joining_paused'
         ? 'paused'
-        : 'unavailable'
+        : code === 'invite_unavailable'
+        ? 'unavailable'
+        : 'unreachable'
     }
-  })
+  }
+
+  onMount(peek)
 
   onDestroy(() => {
     gone = true
@@ -187,9 +194,12 @@
   {#if phase === 'loading'}
     <p>{m.loading()}</p>
   {:else if phase === 'unavailable'}
-    <Notice>{m.join_unavailable()}</Notice>
-  {:else if phase === 'paused'}
-    <Notice>{m.join_paused()}</Notice>
+    <UsedLink reason={m.join_unavailable()} onEnter={onUsed} />
+  {:else if phase === 'paused' || phase === 'unreachable'}
+    <Notice heading>{phase === 'paused'
+      ? m.join_paused()
+      : m.load_failed()}</Notice>
+    <button type='button' class='secondary' data-testid='join-again' onclick={peek}>{m.load_again()}</button>
   {:else}
     <header>
       <p class='lead'>{m.join_invited()}</p>

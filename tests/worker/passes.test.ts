@@ -192,16 +192,19 @@ describe('one member', () => {
   })
 
   it('can still write after reading a lot', async () => {
-    const start = Date.now()
-    clock(start)
+    clock(Date.now())
     const { owner, roomId } = await room()
     const phone = await connect(owner, roomId)
     const tablet = await connect(owner, roomId)
     await phone.expect('hello')
     await tablet.expect('hello')
-    for (let i = 0; i < 300; i++)
+    for (let i = 0; i < 200; i++)
       phone.send({ t: 'read', seq: 1 })
     expect(await tablet.expect('read')).toEqual({ t: 'read', seq: 1 })
+    for (let i = 0; i < 180; i++) {
+      phone.send({ t: 'history', before: 1 })
+      await phone.expect('history')
+    }
     phone.send({
       t: 'send',
       id: messageId(),
@@ -209,15 +212,28 @@ describe('one member', () => {
     })
     const { message } = await phone.expect('message')
     expect((await tablet.expect('message')).message).toEqual(message)
-
-    phone.send({ t: 'read', seq: message.seq })
-    phone.send({ t: 'history', before: 1 })
-    await phone.expect('history')
-    expect(tablet.pending()).toBe(0)
-    clock(start + 10_000)
-    phone.send({ t: 'read', seq: message.seq })
-    expect(await tablet.expect('read')).toEqual({ t: 'read', seq: message.seq })
-    phone.close()
     tablet.close()
+
+    for (let i = 0; i < 20; i++)
+      phone.send({ t: 'read', seq: 1 })
+    expect(await phone.closed).toBe(1013)
+  })
+
+  it('pays for what makes no sense as well', async () => {
+    clock(Date.now())
+    const { member, roomId } = await room()
+    for (const junk of [
+      'not JSON',
+      '"text"',
+      '{"t":"unknown"}',
+      '{"t":"history"}',
+    ]) {
+      const socket = await connect(member.browser, roomId)
+      await socket.expect('hello')
+      for (let i = 0; i < 200; i++)
+        socket.send(junk)
+      expect(await socket.closed, junk).toBe(1013)
+      clock(Date.now() + 300_000)
+    }
   })
 })

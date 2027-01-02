@@ -7,12 +7,10 @@ import type {
   InvitePeekResponse,
   RoomSession,
 } from '../../shared/api.ts'
-import type { Prepared } from './entry.ts'
 import type { CreatedPasskey } from './passkey.ts'
 import { deriveInviteAccess, inviteIdOf, isInviteSecret, unwrapInvitedMasterKey } from '../crypto/invite.ts'
 import { importMasterKey, wrapMasterKey } from '../crypto/master.ts'
 import { post } from './api.ts'
-import { prepared } from './entry.ts'
 import { saveMasterKey } from './keystore.ts'
 import { once } from './passkey.ts'
 
@@ -28,7 +26,7 @@ export interface OpenedInvite {
   verifier: string
   userId: string
   masterKey: Uint8Array<ArrayBuffer>
-  creation: Prepared<InviteOpenResponse>
+  creation: InviteOpenResponse
 }
 
 export function readInviteSecret(hash: string): string | undefined {
@@ -51,15 +49,15 @@ export async function peekInvite(secret: string): Promise<{ link: InviteLink, ro
   return { link, roomName }
 }
 
-async function open(link: InviteLink, verifier: string): Promise<Prepared<InviteOpenResponse>> {
+async function open(link: InviteLink, verifier: string): Promise<InviteOpenResponse> {
   const body: InviteOpenRequest = { inviteId: link.inviteId, verifier }
-  return prepared(await post<InviteOpenResponse>('/api/room/invite/open', body))
+  return await post<InviteOpenResponse>('/api/room/invite/open', body)
 }
 
 export async function openInvite(roomId: string, link: InviteLink, passphrase: string): Promise<OpenedInvite> {
   const access = await deriveInviteAccess(link.secret, passphrase)
   const creation = await open(link, access.verifier)
-  const { userId, wrappedKey } = creation.value
+  const { userId, wrappedKey } = creation
   return {
     link,
     verifier: access.verifier,

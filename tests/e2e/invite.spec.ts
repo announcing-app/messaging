@@ -232,6 +232,19 @@ test.describe('what an admin action does', () => {
     }
   })
 
+  test('a link that could not be looked up is not called used', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'No reception', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    const { page } = await device()
+    await page.route('**/api/room/invite/peek', route => route.abort())
+    await page.goto(link)
+    await expect(page.getByTestId('notice')).toContainText('Check your connection and try again.')
+    await page.unroute('**/api/room/invite/peek')
+    await page.getByTestId('join-again').click()
+    await expect(page.getByTestId('join')).toHaveAttribute('data-phase', 'passphrase')
+  })
+
   test('inviting a member again shuts their devices out until they register again', async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Lost phone', PASSPHRASE)
