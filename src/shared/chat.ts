@@ -57,7 +57,7 @@ export type RejectReason = 'invalid' | 'duplicate' | 'storage_full'
 export type CloseReason = 'not_entered' | 'replaced'
 
 export type ClientFrame =
-  | { t: 'send', id: string, body: string }
+  | { t: 'send', id: string, body: string, preview?: string }
   | { t: 'history', before: number }
   | { t: 'read', seq: number }
   | { t: 'react', id: string, body: string | null }

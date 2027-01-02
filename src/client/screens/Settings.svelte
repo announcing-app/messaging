@@ -1,5 +1,6 @@
 <script lang='ts'>
   import type { AddPasskeyOptionsResponse, PasskeysResponse, PassSummary } from '../../shared/api.ts'
+  import type { NotificationState } from '../lib/notifications.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
   import { PASSKEY_LIMIT } from '../../shared/api.ts'
@@ -9,13 +10,18 @@
   import { createPasskey, passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Devices from './Devices.svelte'
+  import HomeScreen from './HomeScreen.svelte'
   import Leave from './Leave.svelte'
   import Notice from './Notice.svelte'
+  import Notifications from './Notifications.svelte'
   import Profile from './Profile.svelte'
 
-  const { roomId, userId, onBack, onLeft }: {
+  const { roomId, userId, notifications, showSteps, onNotifications, onBack, onLeft }: {
     roomId: string
     userId: string
+    notifications: NotificationState | undefined
+    showSteps: boolean
+    onNotifications: (value: NotificationState) => void
     onBack: () => void
     onLeft: () => void
   } = $props()
@@ -164,6 +170,11 @@
   </header>
 
   <Profile {roomId} {userId} />
+
+  {#if notifications}
+    <Notifications current={notifications} onChange={onNotifications} />
+  {/if}
+  <HomeScreen reveal={showSteps} />
 
   <section>
     <h2>{m.passkeys_title()}</h2>

@@ -1,7 +1,8 @@
 import { MASTER_KEY_VERSION, MEMBER_NAME_MAX_LENGTH, PASSPHRASE_MAX_LENGTH } from '../../shared/api.ts'
 import { fromBase64Url, randomBytes, toBase64Url, utf8 } from '../../shared/base64url.ts'
+import { PREVIEW_MAX_LENGTH } from '../../shared/push.ts'
 
-export type SealPurpose = 'username' | 'passphrase' | 'message' | 'reaction' | 'display-name' | 'icon' | 'image' | 'thumbnail'
+export type SealPurpose = 'username' | 'passphrase' | 'message' | 'preview' | 'reaction' | 'display-name' | 'icon' | 'image' | 'thumbnail'
 
 export interface SealContext {
   purpose: SealPurpose
@@ -10,7 +11,7 @@ export interface SealContext {
 }
 
 export interface TextContext extends SealContext {
-  purpose: 'username' | 'passphrase' | 'display-name'
+  purpose: 'username' | 'passphrase' | 'display-name' | 'preview'
 }
 
 const IV_LENGTH = 12
@@ -21,6 +22,7 @@ const TEXT_SIZE: Record<TextContext['purpose'], number> = {
   'username': MEMBER_NAME_MAX_LENGTH * LONGEST_CHARACTER + 1,
   'display-name': MEMBER_NAME_MAX_LENGTH * LONGEST_CHARACTER + 1,
   'passphrase': PASSPHRASE_MAX_LENGTH * LONGEST_CHARACTER + 1,
+  'preview': PREVIEW_MAX_LENGTH * LONGEST_CHARACTER + 1,
 }
 
 async function dataKey(master: CryptoKey, context: SealContext): Promise<CryptoKey> {

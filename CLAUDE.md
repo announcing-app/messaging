@@ -16,13 +16,16 @@ A group chat that runs entirely in the browser. Each room lives on its own subdo
 | Path | Contents |
 | --- | --- |
 | `src/client` | Svelte app. Browser code only |
+| `src/client/sw.ts` | Service worker, built into the single file `/sw.js` |
 | `src/worker` | Worker entry, API routes, Durable Objects. Workers runtime code only |
 | `src/shared` | Code used by both sides. No DOM and no Workers APIs |
+| `public` | Files served as they are: icons (rendered by `scripts/render-icons.mjs`) and `recover.js` |
 | `migrations` | D1 migrations. Append only once a migration has been pushed |
 | `tests/unit` | Vitest in Node |
 | `tests/worker` | Vitest inside the Workers runtime |
 | `tests/e2e` | Playwright |
 | `tests/support/authenticator` | Software passkey authenticator for tests |
+| `tests/support/push` | Push service for tests |
 
 A Worker reaches its own Durable Objects through `ctx.exports.Room` (`c.executionCtx.exports` in Hono), not through an `env` binding.
 
@@ -33,7 +36,7 @@ A Worker reaches its own Durable Objects through `ctx.exports.Room` (`c.executio
 | `pnpm dev` | Dev server at `http://app.localhost:5173`. Rooms are at `http://<label>.app.localhost:5173` |
 | `pnpm gen` | Regenerate Worker types (`.cloudflare/types`) and Paraglide output |
 | `pnpm lint` | ESLint, which also formats. `pnpm lint --fix` applies fixes |
-| `pnpm typecheck` | Runs `gen`, then checks the client, Worker and Node programs |
+| `pnpm typecheck` | Runs `gen`, then checks the client, service worker, Worker and Node programs |
 | `pnpm test` | Vitest, both projects. `pnpm test --project unit` or `--project worker` runs one |
 | `pnpm e2e` | Builds, serves the build on port 4173 with fresh state, and runs Playwright |
 | `pnpm e2e:install` | Downloads the headless Chromium that Playwright needs into `node_modules` |
@@ -47,10 +50,12 @@ The `verify` skill explains how to read failures.
 - Do not write comments in source code unless the code cannot be understood without one. Record the reasoning in the pull request.
 - Documentation, commit messages and pull requests are in English. The app ships in English and Japanese, so every user-facing string goes through Paraglide with both languages filled in.
 - No CSS framework. Use Svelte's scoped styles and the CSS variables in `src/client/app.css`. Design for a phone first.
-- Three TypeScript programs keep browser, Workers and Node globals apart: `tsconfig.client.json`, `tsconfig.worker.json` and `tsconfig.node.json`. Put a file where its runtime matches.
+- Four TypeScript programs keep browser, service worker, Workers and Node globals apart: `tsconfig.client.json`, `tsconfig.sw.json`, `tsconfig.worker.json` and `tsconfig.node.json`. Put a file where its runtime matches.
+- `cloudflare.config.ts` must not import a file that the Worker imports. The Vite plugin hides the files of the configuration from the dev server, so `pnpm dev` stops working, and `pnpm check` does not notice.
 - Do not add test-only entry points to the Worker. Tests reach inside with `runInDurableObject`, or drive the real interface.
 - The Worker handles HTTP (cookies, origin check, input validation) and calls the `Room` Durable Object over RPC. Room methods return `{ ok, value }` or `{ ok, error }` instead of throwing. Inside a method, do every `await` first and then read and write SQLite in one synchronous block, because other requests can run during an `await`.
 - A Durable Object is created only for a room listed in D1. Check the directory before calling `getByName`, so that requests to made-up subdomains do not create storage.
+- Do not leave a timer running in the `Room` object. It cannot hibernate until the timer ends, and that includes `AbortSignal.timeout`. Use a timer that is cleared when the work is done.
 
 ## Keys
 
@@ -59,12 +64,13 @@ The `verify` skill explains how to read failures.
 - An invitation link carries a secret after `#`, which is never sent. The invitation's identifier, and together with the passphrase a verifier and a wrapping key, are derived from it in `src/client/crypto/invite.ts`. The server sees the identifier and the verifier, and stores only a hash of the verifier. The passphrase itself is never sent.
 - Text that the server must not read (usernames, the passphrase) is sealed with `src/client/crypto/sealed.ts`, which pads it to a fixed size so that the length is hidden too.
 - A message body is sealed with `src/client/crypto/message.ts`, under a key derived for that one message and bound to the room, the sender and the message identifier. The server cannot move it to another sender or message. It is padded to a multiple of 64 bytes.
+- The preview that a notification shows is sealed with `src/client/crypto/preview.ts`, under its own key bound to the room, the sender and the message. It is one line of at most 100 characters, padded to a fixed size.
 - A member's display name and icon are sealed with `src/client/crypto/profile.ts`, under keys bound to the room and the member. The icon is cut to a 128-pixel JPEG in the browser and padded to a fixed size. It is stored in the `Room` object, and other members fetch it one member at a time.
 - A reaction is one emoji, sealed with `src/client/crypto/reaction.ts` under a key bound to the room, the member and the message, and padded so that every sealed reaction has the same length. The server knows who reacted to which message, not with what.
 - An image and its thumbnail are sealed as bytes with `src/client/crypto/image.ts`, under two keys bound to the room, the sender and the message. The width, height and type are sealed as the body of the message. The browser accepts only WebP and JPEG as the type, because it opens the decrypted data. Images are not padded: the server sees their size.
 - The server accepts a new passkey only from an entry pass that was issued by a passkey authentication within the last ten minutes (`RECENT_AUTH_LIFETIME`). Use the same check for other actions that need a fresh confirmation. Admin actions go through `#admin` in the `Room` object, which requires an admin's entry pass with that fresh authentication.
 - `src/client/lib/passkey.ts` builds the JSON sent to the server by hand. Do not use `credential.toJSON()`: it includes the PRF output.
-- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts`, `invite.test.ts`, `sealed.test.ts`, `message.test.ts`, `reaction.test.ts`, `profile.test.ts` and `image.test.ts` pin them. To change one, add a new version next to the old one.
+- The strings and layouts in `src/client/crypto` (PRF input, HKDF info, associated data, byte layout) and the user handle format in `src/shared/handle.ts` are permanent once a passkey exists on a deployed environment. `tests/unit/master-key.test.ts`, `invite.test.ts`, `sealed.test.ts`, `message.test.ts`, `preview.test.ts`, `reaction.test.ts`, `profile.test.ts` and `image.test.ts` pin them. To change one, add a new version next to the old one.
 
 ## Messages
 
@@ -84,12 +90,26 @@ The `verify` skill explains how to read failures.
 - `room.used` is the number of sealed bytes stored: message bodies, reactions, images, thumbnails and icons. SQLite triggers maintain it, so code that writes these columns does not count anything itself. A new kind of stored content needs its own trigger and a term in `recountStorage`.
 - An image is refused when it would exceed `room.capacity`. Text and reactions may exceed it by `TEXT_RESERVE`, so that a room that is full of images can still talk. System messages and icons are never refused.
 
+## Notifications and the home screen
+
+- A push subscription belongs to the entry pass it was made with and is deleted with it, so everything that ends a pass also ends its notifications.
+- After a message, the `Room` object sets its alarm, and the alarm sends one push to each device, about the newest unread message. What is waiting is derived from `users.read_seq` and `push_subscriptions.notified_seq`; there is no list to keep in step. A member with an open socket first gets `READ_GRACE` to read the message. The page marks messages as read only while somebody is there: it is visible and had input in the last two minutes (`src/client/lib/presence.ts`). The alarm is shared: whatever else uses it later must take part in choosing the next wake-up in `#sendPushes`.
+- The sender's browser seals the preview and sends it along with the message. The `previews` table keeps it only until every device has been told.
+- The push is encrypted for the device (`src/worker/push/encrypt.ts`, RFC 8291) and padded, so that every push has the same size. Each room has its own VAPID key. The signed token is stored and reused for hours, because Apple asks senders not to renew it more than once an hour.
+- The payload is a declarative push message with `mutable: true`. Safari hands it to the service worker as `event.notification`, accepts only a replacement that has `navigate`, and shows the message's own `body` (a fixed text chosen by the subscribing browser) if the service worker fails. Other browsers hand over the same JSON as `event.data`.
+- The service worker shows the fixed text when it cannot open the preview, or not within three seconds. WebKit bug 283793 reports that `indexedDB`, which holds the key, is missing on iOS when a push wakes the service worker in the background. Nothing in the tests can show whether that still happens.
+- `PUSH_HOSTS` in `cloudflare.config.ts` lists the push services the Worker may send to. A subscription anywhere else is refused, so that a member cannot make the Worker call an address of their choice.
+- The service worker is registered when a member turns notifications on and unregistered when they turn them off or are no longer in the room. Registered means on. It has no `fetch` handler and caches nothing.
+- The manifest comes from the Worker (`/api/room/manifest`), because it contains the room name. Only members get it, and the page links to it only after entering.
+- `public/recover.js` reloads the page, three times at most, when a script or stylesheet under `/assets/` was not available. Files from elsewhere do not count. Right after a deployment, a location that does not have the new files yet answers with `index.html` instead.
+
 ## Testing
 
 - Passkeys are exercised with the soft authenticator in `tests/support/authenticator`. `core` implements an authenticator that produces responses in the real WebAuthn wire format, including PRF. `page.ts` replaces `navigator.credentials` in the page, and `playwright.ts` connects the two. Server-side verification is never faked.
 - One `SoftAuthenticator` instance stands for one passkey store (an iCloud Keychain account, for example). Attach the same instance to two browser contexts to model synced devices, and separate instances to model devices from different ecosystems. Its `prf` option reproduces stores that return no PRF value at creation (`get-only`) or never (`none`, `absent`). `device({ hybrid: [phone.authenticator] })` lets a device without a matching passkey use the phone's, the way signing in through a QR code does. New passkeys are still created on the device's own authenticator. The authenticator removes a passkey when the page signals that the server does not know it; `honorsSignals: false` reproduces a store that keeps it.
 - `tests/e2e/support/fixtures.ts` provides `device()`, which opens a browser context at a phone viewport with an authenticator attached. `tests/e2e/support/flows.ts` creates rooms through the screens.
 - `tests/worker/support/client.ts` provides `Browser`, a cookie jar that calls the Worker the way a page would, and helpers that create and enter rooms with a `SoftAuthenticator`. `connect()` opens the chat socket for a `Browser` and returns a `ChatSocket` to read frames from.
+- `tests/support/push/core.ts` is a push service that checks the sender's token and decrypts what arrives, written independently of the code under test. Workers tests replace `fetch` with it. In Playwright, `pushableDevice()` opens a device whose subscriptions lead to it, and passes each push on to the service worker. Headless Chromium cannot show notifications, so `showNotification` is replaced, and `push.texts()` returns what would be on the screen. These tests are skipped against a deployed environment, which cannot reach the push service.
 - In Playwright, `page.routeWebSocket` cuts and restores the chat connection (`tests/e2e/chat.spec.ts`). The same file checks that no frame, request or local state file contains what was written.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
 - `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server.

@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2023"],
+    "lib": ["ES2024"],
     "types": ["node", "@cloudflare/vitest-plugin/types"]
   },
   "include": [
@@ -9,6 +9,7 @@
     "src/shared",
     "tests/worker",
     "tests/support/authenticator/core",
+    "tests/support/push/core.ts",
     "cloudflare.config.ts",
     ".cloudflare/types"
   ]

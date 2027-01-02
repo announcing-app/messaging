@@ -9,13 +9,17 @@ const persistState = stateDir
   ? { path: stateDir }
   : true
 
+function translations() {
+  return paraglideVitePlugin({
+    project: './project.inlang',
+    outdir: './src/client/paraglide',
+    strategy: ['localStorage', 'preferredLanguage', 'baseLocale'],
+  })
+}
+
 export default defineConfig({
   plugins: [
-    paraglideVitePlugin({
-      project: './project.inlang',
-      outdir: './src/client/paraglide',
-      strategy: ['localStorage', 'preferredLanguage', 'baseLocale'],
-    }),
+    translations(),
     svelte(),
     cloudflare({
       persistState,
@@ -23,10 +27,20 @@ export default defineConfig({
       viteEnvironment: { name: 'worker' },
     }),
   ],
+  worker: {
+    format: 'iife',
+    plugins: () => [
+      translations(),
+    ],
+    rolldownOptions: {
+      output: { entryFileNames: 'sw.js' },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    headers: { 'Service-Worker-Allowed': '/' },
   },
   preview: {
     host: '127.0.0.1',

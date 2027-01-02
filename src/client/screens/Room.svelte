@@ -1,10 +1,12 @@
 <script lang='ts'>
   import type { RoomSession } from '../../shared/api.ts'
+  import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import { openPicture } from '../lib/images.ts'
   import { readInviteSecret } from '../lib/invites.ts'
   import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
+  import { forgetNotifications, resumeNotifications } from '../lib/notifications.ts'
   import { Thumbnails } from '../lib/thumbnails.ts'
   import { m } from '../paraglide/messages.js'
   import Admin from './Admin.svelte'
@@ -12,6 +14,7 @@
   import Enter from './Enter.svelte'
   import Images from './Images.svelte'
   import Join from './Join.svelte'
+  import NotificationOffer from './NotificationOffer.svelte'
   import Settings from './Settings.svelte'
   import Setup from './Setup.svelte'
 
@@ -28,6 +31,8 @@
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
   let left = $state(false)
+  let notifications = $state<NotificationState>()
+  let showSteps = $state(false)
   let memberChanges = $state(0)
   let imageArrivals = $state(0)
   const removedImages = new SvelteSet<string>()
@@ -42,10 +47,24 @@
     inviteSecret = undefined
   }
 
-  function entered(value: RoomSession) {
-    session = value
+  function opened() {
     unlocked = true
     clearSetupLink()
+    resumeNotifications().then(value => notifications = value).catch((error: unknown) => console.error(error))
+  }
+
+  function entered(value: RoomSession) {
+    session = value
+    opened()
+  }
+
+  function forget() {
+    forgetNotifications().catch((error: unknown) => console.error(error))
+    thumbnails.clear()
+    notifications = undefined
+    session = null
+    unlocked = false
+    view = 'home'
   }
 
   function followLink() {
@@ -54,11 +73,13 @@
   }
 
   function afterLeaving() {
-    thumbnails.clear()
-    session = null
-    unlocked = false
-    view = 'home'
+    forget()
     left = true
+  }
+
+  function openSettings(withSteps: boolean) {
+    showSteps = withSteps
+    view = 'settings'
   }
 
   function withoutRole() {
@@ -75,23 +96,22 @@
     if (!session)
       return
     await clearMasterKey().catch(() => {})
-    thumbnails.clear()
-    session = null
-    unlocked = false
-    view = 'home'
+    forget()
   }
 
   onMount(async () => {
     try {
-      if (!session)
+      if (!session) {
         await clearMasterKey()
+        await forgetNotifications()
+      }
       unlocked = await loadMasterKey() !== undefined
     }
     catch {
       unlocked = false
     }
     if (session && unlocked)
-      clearSetupLink()
+      opened()
   })
 
   onDestroy(() => thumbnails.clear())
@@ -99,11 +119,26 @@
 
 <svelte:window onhashchange={followLink} />
 
+<svelte:head>
+  {#if session && unlocked}
+    <link rel='manifest' href='/api/room/manifest' crossorigin='use-credentials' />
+    <meta name='apple-mobile-web-app-title' content={session.roomName} />
+  {/if}
+</svelte:head>
+
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
 {:else if session && unlocked}
   {#if view === 'settings'}
-    <Settings roomId={props.roomId} userId={session.userId} onBack={() => view = 'home'} onLeft={afterLeaving} />
+    <Settings
+      roomId={props.roomId}
+      userId={session.userId}
+      {notifications}
+      {showSteps}
+      onNotifications={value => notifications = value}
+      onBack={() => view = 'home'}
+      onLeft={afterLeaving}
+    />
   {:else if view === 'admin' && session.admin}
     <Admin roomId={props.roomId} changes={memberChanges} onBack={() => view = 'home'} onRoleLost={withoutRole} onImages={() => view = 'images'} />
   {:else if view === 'images'}
@@ -114,7 +149,7 @@
     {session}
     {thumbnails}
     hidden={view === 'settings' || view === 'images' || (view === 'admin' && session.admin)}
-    onSettings={() => view = 'settings'}
+    onSettings={() => openSettings(false)}
     onImages={() => view = 'images'}
     onAdmin={() => view = 'admin'}
     onRole={showRole}
@@ -122,7 +157,13 @@
     onImageArrived={() => imageArrivals++}
     onImageRemoved={id => removedImages.add(id)}
     onEnded={ended}
-  />
+  >
+    {#snippet offer()}
+      {#if notifications}
+        <NotificationOffer current={notifications} onChange={value => notifications = value} onSteps={() => openSettings(true)} />
+      {/if}
+    {/snippet}
+  </Chat>
 {:else if left}
   <p data-testid='left'>{m.left_body()}</p>
 {:else if inviteSecret && !session}

@@ -487,7 +487,7 @@ describe('the storage of a room', () => {
       expect(migrate(state.storage, ROOM_MIGRATIONS.slice(0, 9))).toBe(9)
       expect(storageUse(sql)).toEqual({ used: 15, capacity: 50_000_000 })
       expect(recountStorage(sql)).toBe(15)
-      migrate(state.storage)
+      state.storage.kv.put('schema_version', ROOM_MIGRATIONS.length)
     })
   })
 })
