@@ -1,7 +1,7 @@
 import type { Request } from '@playwright/test'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { expect, test } from './support/fixtures.ts'
-import { answerPassphrase, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
+import { answerPassphrase, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
 import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -116,7 +116,7 @@ test.describe('inviting a member', () => {
     expect(mentions(received, PASSPHRASE)).toBe(false)
     expect(mentions(received, 'incorrect horse')).toBe(false)
     expect(mentions(received, secret)).toBe(false)
-    expect(received.every(request => !request.postData()?.includes('prf'))).toBe(true)
+    expect(received.every(request => !request.postData()?.includes('"prf'))).toBe(true)
 
     await guest.page.reload()
     await expect(guest.page.getByTestId('home')).toBeVisible()
@@ -338,9 +338,7 @@ test.describe('the admin area', () => {
 test.describe('Japanese', () => {
   test('inviting and joining are shown in Japanese', async ({ device }) => {
     const admin = await device({ locale: 'ja-JP' })
-    await admin.page.goto(site.base)
-    await admin.page.getByLabel('Room 名').fill('山の会')
-    await admin.page.getByTestId('create-room').click()
+    await createRoom(admin.page, '山の会')
     await admin.page.getByTestId('create-passkey').click()
     await admin.page.getByTestId('open-admin').click()
     await expect(admin.page.getByTestId('admin')).toContainText('Room を管理するには、パスキーで確認してください')

@@ -29,6 +29,7 @@ function localServer() {
 
 export default defineConfig({
   testDir: './tests/e2e',
+  globalSetup: './tests/e2e/support/setup.ts',
   fullyParallel: true,
   forbidOnly: ci,
   retries: ci
@@ -52,7 +53,14 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'chromium' },
+    { name: 'rooms', testIgnore: 'service/**' },
+    {
+      name: 'service',
+      testMatch: 'service/**',
+      dependencies: ['rooms'],
+      fullyParallel: false,
+      workers: 1,
+    },
   ],
   webServer: site.external
     ? undefined

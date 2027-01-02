@@ -21,6 +21,7 @@ function hello(input: { rev: number, reset: boolean, messages: ChatMessage[], mo
   return {
     t: 'hello',
     userId: 'me',
+    roomName: 'Lunch',
     readSeq: 0,
     unread: 0,
     members: [],

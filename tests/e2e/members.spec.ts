@@ -1,5 +1,5 @@
 import { expect, test } from './support/fixtures.ts'
-import { answerPassphrase, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
+import { answerPassphrase, createRoom, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
 import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -196,6 +196,44 @@ test.describe('pausing entry', () => {
   })
 })
 
+test.describe('the name of the room', () => {
+  test('is changed by an admin, on every screen and on the passkeys', async ({ device }) => {
+    const admin = await device()
+    const room = await openRoomWithPassphrase(admin, 'Luhcn', PASSPHRASE)
+    const guest = await device()
+    await join(guest, await inviteMember(admin.page, 'Hanako'), PASSPHRASE)
+    const away = await device({ authenticator: guest.authenticator })
+    await guest.page.getByTestId('open-settings').click()
+
+    await expect(admin.page.getByTestId('room-name-input')).toHaveValue('Luhcn')
+    await admin.page.getByTestId('room-name-input').fill(' ')
+    await admin.page.getByTestId('save-room-name').click()
+    await expect(admin.page.getByTestId('notice')).toContainText('up to 40 characters')
+    await admin.page.getByTestId('room-name-input').fill('Lunch')
+    await admin.page.getByTestId('save-room-name').click()
+    await expect(admin.page.getByTestId('room-name-saved')).toBeVisible()
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+
+    await guest.page.getByTestId('settings-back').click()
+    for (const { page, authenticator } of [admin, guest]) {
+      await expect(page.getByTestId('room-name')).toHaveText('Lunch')
+      await expect(page).toHaveTitle(/Lunch$/)
+      await expect.poll(() => authenticator.credentials()).toMatchObject([
+        { userName: 'Lunch', userDisplayName: 'Lunch' },
+      ])
+    }
+    await expect(guest.page.getByTestId('system-message').last()).toHaveText('A member renamed this room.')
+
+    guest.authenticator.signalUserDetails(site.rpId, guest.authenticator.credentials()[0]!.userHandle, 'Luhcn', 'Luhcn')
+    await away.page.goto(room.url)
+    await away.page.getByTestId('enter-room').click()
+    await expect(away.page.getByTestId('room-name')).toHaveText('Lunch')
+    await expect.poll(() => away.authenticator.credentials()).toMatchObject([
+      { userName: 'Lunch' },
+    ])
+  })
+})
+
 test.describe('signed-in devices', () => {
   test('a member signs out another device, and an admin signs out a member\'s device', async ({ device }) => {
     const admin = await device()
@@ -244,7 +282,9 @@ test.describe('leaving', () => {
   test('a member leaves after confirming with a passkey', async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Goodbye', PASSPHRASE)
-    const guest = await device()
+    const guest = await device({
+      authenticator: { honorsSignals: false },
+    })
     await join(guest, await inviteMember(admin.page, 'Hanako'), PASSPHRASE)
 
     await guest.page.getByTestId('open-settings').click()
@@ -259,6 +299,8 @@ test.describe('leaving', () => {
     await expect(guest.page.getByTestId('left')).toHaveText('You have left this room.')
     expect(await hasRoomKey(guest.page)).toBe(false)
     expect(await guest.context.cookies(room.url)).toEqual([])
+    const [passkey] = guest.authenticator.credentials()
+    await expect.poll(() => guest.authenticator.signals).toEqual([passkey!.id])
 
     await guest.page.reload()
     await expect(guest.page.getByTestId('enter')).toBeVisible()
@@ -286,9 +328,7 @@ test.describe('leaving', () => {
 test.describe('Japanese', () => {
   test('managing a member, devices and leaving are shown in Japanese', async ({ device }) => {
     const admin = await device({ locale: 'ja-JP' })
-    await admin.page.goto(site.base)
-    await admin.page.getByLabel('Room 名').fill('山の会')
-    await admin.page.getByTestId('create-room').click()
+    await createRoom(admin.page, '山の会')
     await admin.page.getByTestId('create-passkey').click()
     await admin.page.getByTestId('open-admin').click()
     await admin.page.getByTestId('unlock-admin').click()

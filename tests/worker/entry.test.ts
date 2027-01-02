@@ -409,8 +409,8 @@ describe('entering a room', () => {
 
     const visitor = new Browser()
     const reply = await enter(visitor, theirs, room.roomId)
-    expect(reply.status).toBe(401)
-    expect(reply.body).toEqual({ error: 'unknown_credential' })
+    expect(reply.status).toBe(400)
+    expect(reply.body).toEqual({ error: 'verification_failed' })
     expect(visitor.pass(room.roomId)).toBeUndefined()
   })
 

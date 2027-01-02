@@ -1,9 +1,8 @@
 import type { Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, horizontalOverflow, inviteMember, join, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { picture } from './support/pictures.ts'
-import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -152,9 +151,7 @@ test.describe('profile', () => {
 test.describe('Japanese', () => {
   test('the profile is shown in Japanese', async ({ device }) => {
     const { page } = await device({ locale: 'ja-JP' })
-    await page.goto(site.base)
-    await page.getByLabel('Room 名').fill('プロフィール')
-    await page.getByTestId('create-room').click()
+    await createRoom(page, 'プロフィール')
     await page.getByTestId('create-passkey').click()
     await openSettings(page)
     const profile = page.getByTestId('profile')
