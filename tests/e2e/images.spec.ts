@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import type { RejectReason } from '../../src/shared/chat.ts'
 import type { Device, DeviceOptions } from './support/fixtures.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
@@ -396,10 +397,10 @@ test.describe('storage', () => {
     await expect(admin.page.getByTestId('image')).toHaveCount(1)
   })
 
-  test('text and reactions that no longer fit are not lost silently', async ({ device }) => {
+  test('text and reactions that the room does not take are not lost silently', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Brimful')
     const { page } = member
-    let full = false
+    let reason: RejectReason | undefined
     await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
       const server = route.connectToServer()
       route.onMessage((data) => {
@@ -407,8 +408,8 @@ test.describe('storage', () => {
         const frame = text.startsWith('{')
           ? JSON.parse(text) as { t: string, id?: string }
           : undefined
-        if (full && (frame?.t === 'send' || frame?.t === 'react'))
-          route.send(JSON.stringify({ t: 'rejected', id: frame.id, reason: 'storage_full' }))
+        if (reason && (frame?.t === 'send' || frame?.t === 'react'))
+          route.send(JSON.stringify({ t: 'rejected', id: frame.id, reason }))
         else
           server.send(data)
       })
@@ -417,7 +418,7 @@ test.describe('storage', () => {
     await sendMessage(admin.page, 'How are you?')
     await expect(page.getByTestId('message-text')).toHaveText(['How are you?'])
 
-    full = true
+    reason = 'storage_full'
     await page.getByTestId('message-menu').click()
     await page.getByTestId('react').first().click()
     await expect(page.getByTestId('chat-notice')).toContainText('This room\'s storage is full.')
@@ -427,7 +428,14 @@ test.describe('storage', () => {
     await expect(page.getByTestId('chat-notice')).toHaveCount(0)
     await expect(page.getByTestId('message-problem')).toContainText('This room\'s storage is full.')
 
-    full = false
+    reason = 'unavailable'
+    await page.getByTestId('message-menu').click()
+    await page.getByTestId('react').first().click()
+    await expect(page.getByTestId('chat-notice')).toHaveText('Something went wrong. Try again.')
+    await page.getByTestId('retry').click()
+    await expect(page.getByTestId('message-problem')).toContainText('This message was not sent.')
+
+    reason = undefined
     await page.getByTestId('retry').click()
     await expect(page.getByTestId('message').last()).toHaveAttribute('data-state', 'sent')
     await expect(admin.page.getByTestId('message-text')).toHaveText(['How are you?', 'Fine'])

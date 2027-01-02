@@ -251,6 +251,42 @@ test.describe('talking', () => {
     await expect(texts(member.page)).toHaveText(everything)
   })
 
+  test('a connection that no longer answers is replaced, and nothing that was written is lost', async ({ device }) => {
+    const owner = await device()
+    const { page } = owner
+    await openRoom(owner, 'Silence')
+    await page.clock.install()
+    let silent = false
+    let connections = 0
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      connections++
+      const server = route.connectToServer()
+      route.onMessage((data) => {
+        if (!silent || data === 'ping')
+          server.send(data)
+      })
+    })
+    await page.reload()
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await sendMessage(page, 'heard')
+
+    silent = true
+    await page.getByTestId('message-input').fill('not heard')
+    await page.getByTestId('send').click()
+    const message = page.getByTestId('message').last()
+    await expect(message).toHaveAttribute('data-state', 'sending')
+    await page.clock.fastForward(12_000)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    expect(connections).toBe(1)
+
+    silent = false
+    await page.clock.fastForward(4000)
+    await page.clock.fastForward(1000)
+    await expect(message).toHaveAttribute('data-state', 'sent')
+    await expect(texts(page)).toHaveText(['heard', 'not heard'])
+    expect(connections).toBe(2)
+  })
+
   test('an open page moves on to a new version in a quiet moment, not while somebody is writing', async ({ device }) => {
     const owner = await device()
     const { page } = owner

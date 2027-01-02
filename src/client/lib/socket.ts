@@ -11,6 +11,7 @@ export interface ChatConnection {
 
 const PING_INTERVAL = 25_000
 const PONG_TIMEOUT = 10_000
+const ANSWER_TIMEOUT = 15_000
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10_000, 30_000]
 
 function reasonOf(code: number): CloseReason | undefined {
@@ -32,12 +33,14 @@ export function openConnection(handlers: {
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let pingTimer: ReturnType<typeof setInterval> | undefined
   let pongTimer: ReturnType<typeof setTimeout> | undefined
+  let answerTimer: ReturnType<typeof setTimeout> | undefined
 
   function release() {
     clearTimeout(retryTimer)
     clearInterval(pingTimer)
     clearTimeout(pongTimer)
-    retryTimer = pingTimer = pongTimer = undefined
+    clearTimeout(answerTimer)
+    retryTimer = pingTimer = pongTimer = answerTimer = undefined
     ready = false
     if (socket) {
       socket.onmessage = socket.onclose = socket.onerror = null
@@ -72,6 +75,16 @@ export function openConnection(handlers: {
     pongTimer = setTimeout(lost, PONG_TIMEOUT)
   }
 
+  function expectAnswer() {
+    answerTimer ??= setTimeout(() => {
+      answerTimer = undefined
+      if (socket?.bufferedAmount)
+        expectAnswer()
+      else
+        lost()
+    }, ANSWER_TIMEOUT)
+  }
+
   function connect() {
     release()
     if (stopped)
@@ -88,6 +101,7 @@ export function openConnection(handlers: {
       url.searchParams.set('rev', String(rev))
     const current = new WebSocket(url)
     socket = current
+    expectAnswer()
     current.onclose = event => lost(reasonOf(event.code))
     current.onmessage = (event) => {
       if (typeof event.data !== 'string')
@@ -97,6 +111,8 @@ export function openConnection(handlers: {
         pongTimer = undefined
         return
       }
+      clearTimeout(answerTimer)
+      answerTimer = undefined
       let frame: ServerFrame
       try {
         frame = JSON.parse(event.data) as ServerFrame
@@ -136,6 +152,8 @@ export function openConnection(handlers: {
       if (!ready || !socket || socket.readyState !== WebSocket.OPEN)
         return false
       socket.send(JSON.stringify(frame))
+      if (frame.t === 'send' || frame.t === 'history')
+        expectAnswer()
       return true
     },
     reconnect() {

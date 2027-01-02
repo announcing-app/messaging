@@ -118,6 +118,29 @@ describe('a room that cannot answer', () => {
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(log.mock.calls.map(([line]) => line as string)).toEqual(['GET /api/room/icons/:userId failed: Error: Exceeded allowed rows'])
   })
+
+  it('says that a message was not stored, and takes it when it is sent again', async () => {
+    const { owner, roomId } = await room()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const socket = await connect(owner, roomId)
+    await socket.expect('hello')
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      vi.spyOn(state.storage, 'transactionSync').mockImplementationOnce(() => {
+        throw new Error('Exceeded allowed rows')
+      })
+    })
+    const frame = {
+      t: 'send',
+      id: messageId(),
+      body: sealedBody(),
+    }
+    socket.send(frame)
+    expect(await socket.expect('rejected')).toEqual({ t: 'rejected', id: frame.id, reason: 'unavailable' })
+    expect(log.mock.calls.map(([line]) => line as string)).toEqual(['A frame could not be handled: Error: Exceeded allowed rows'])
+    socket.send(frame)
+    expect((await socket.expect('message')).message.id).toBe(frame.id)
+    socket.close()
+  })
 })
 
 describe('one member', () => {

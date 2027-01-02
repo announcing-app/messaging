@@ -1,7 +1,7 @@
 <script lang='ts'>
   import type { Snippet } from 'svelte'
   import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
-  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, Reaction, ServerFrame, SystemKind } from '../../shared/chat.ts'
+  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, Reaction, RejectReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { ImageInfo } from '../crypto/image.ts'
   import type { MessageBinding } from '../crypto/message.ts'
   import type { Prepared } from '../lib/entry.ts'
@@ -158,6 +158,11 @@
     offline: m.chat_failed,
     storage_full: m.chat_storage_full,
     unusable: m.chat_image_unusable,
+  }
+
+  const REJECTED: Partial<Record<RejectReason, Problem>> = {
+    storage_full: 'storage_full',
+    unavailable: 'offline',
   }
 
   const BOTTOM_SLACK = 40
@@ -649,17 +654,12 @@
       onMembers()
     }
     else if (frame.t === 'rejected') {
-      const full = frame.reason === 'storage_full'
-      if (outgoing.some(item => item.id === frame.id)) {
-        change(frame.id, {
-          problem: full
-            ? 'storage_full'
-            : 'refused',
-        })
-      }
-      else if (full) {
+      if (outgoing.some(item => item.id === frame.id))
+        change(frame.id, { problem: REJECTED[frame.reason] ?? 'refused' })
+      else if (frame.reason === 'storage_full')
         notice = m.chat_storage_full()
-      }
+      else if (frame.reason === 'unavailable')
+        notice = m.error_generic()
     }
   }
 

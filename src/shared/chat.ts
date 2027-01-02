@@ -65,7 +65,7 @@ export interface ChatMember {
   status: MemberStatus
 }
 
-export type RejectReason = 'invalid' | 'duplicate' | 'storage_full'
+export type RejectReason = 'invalid' | 'duplicate' | 'storage_full' | 'unavailable'
 
 export type ClientFrame =
   | { t: 'send', id: string, body: string, preview?: string }

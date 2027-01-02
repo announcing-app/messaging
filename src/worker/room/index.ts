@@ -263,6 +263,17 @@ export class Room extends DurableObject<Env> {
     catch {
       return
     }
+    try {
+      this.#handle(socket, state, frame)
+    }
+    catch (error) {
+      logProblem('A frame could not be handled', error)
+      if ((frame.t === 'send' || frame.t === 'react') && isMessageId(frame.id))
+        this.#send(socket, { t: 'rejected', id: frame.id, reason: 'unavailable' })
+    }
+  }
+
+  #handle(socket: WebSocket, state: SocketState, frame: Partial<ClientFrame>): void {
     if (frame.t === 'read') {
       if (Number.isSafeInteger(frame.seq) && this.#reading.spend(state.userId, 1, Date.now()))
         this.#read(socket, state, frame.seq!)
@@ -499,13 +510,13 @@ export class Room extends DurableObject<Env> {
       this.#send(socket, { t: 'rejected', id, reason: 'storage_full' })
       return
     }
-    const message = insertMessage(this.#sql, {
+    const message = this.ctx.storage.transactionSync(() => insertMessage(this.#sql, {
       id,
       sender: state.userId,
       kind: 'text',
       body,
       now,
-    })
+    }))
     this.#broadcast({ t: 'message', message })
     this.#announce(message, typeof preview === 'string' && SEALED_PREVIEW_PATTERN.test(preview)
       ? preview
