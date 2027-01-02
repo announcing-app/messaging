@@ -18,7 +18,7 @@ import type { CreatedPasskey } from './passkey.ts'
 import { decodeUserHandle, encodeUserHandle } from '../../shared/handle.ts'
 import { createMasterKey, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../crypto/master.ts'
 import { sealText } from '../crypto/sealed.ts'
-import { errorCode, get, post } from './api.ts'
+import { errorCode, get, post, postUntilAnswered } from './api.ts'
 import { BASE_DOMAIN } from './domain.ts'
 import { clearMasterKey, saveMasterKey } from './keystore.ts'
 import { localRequest, once, usePasskey } from './passkey.ts'
@@ -112,7 +112,7 @@ export async function finishSetup(input: {
     wrappedKey: wrapped,
     name: await sealText(key, { purpose: 'username', roomId, id: userId }, input.name),
   }
-  const { session } = await post<SetupFinishResponse>('/api/room/setup/finish', body)
+  const { session } = await postUntilAnswered<SetupFinishResponse>('/api/room/setup/finish', body)
   await saveMasterKey({
     key,
     keyVersion: wrapped.keyVersion,
@@ -140,7 +140,7 @@ async function authenticate(roomId: string, entry: AuthOptionsResponse): Promise
   const body: AuthFinishRequest = { credential: used.credential }
   let finished: AuthFinishResponse
   try {
-    finished = await post<AuthFinishResponse>('/api/room/auth/finish', body)
+    finished = await postUntilAnswered<AuthFinishResponse>('/api/room/auth/finish', body)
   }
   catch (error) {
     if (errorCode(error) === 'unknown_credential')
@@ -255,7 +255,7 @@ export async function finishAddition(input: {
     throw error
   }
   const body: AddPasskeyFinishRequest = { credential: input.created.credential, wrappedKey }
-  return await post<PasskeysResponse>('/api/room/passkeys/finish', body)
+  return await postUntilAnswered<PasskeysResponse>('/api/room/passkeys/finish', body)
 }
 
 export type FoundRoom =

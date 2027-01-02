@@ -13,6 +13,45 @@ async function repeatRequests(page: Page, path: string): Promise<void> {
   })
 }
 
+async function loseAnswer(page: Page, path: string): Promise<void> {
+  let lost = false
+  await page.route(path, async (route) => {
+    if (lost)
+      return await route.continue()
+    lost = true
+    await route.fetch()
+    await route.abort()
+  })
+}
+
+test('a request that got no answer is sent again by the page', async ({ device }) => {
+  const owner = await device()
+  for (const path of [
+    '**/api/rooms',
+    '**/api/room/setup/finish',
+    '**/api/room/auth/finish',
+  ])
+    await loseAnswer(owner.page, path)
+  const room = await openRoom(owner, 'Stubborn')
+  await openAdmin(owner.page)
+  await setPassphrase(owner.page, PASSPHRASE)
+  const link = await inviteMember(owner.page, 'Hana')
+
+  const phone = await device()
+  await loseAnswer(phone.page, '**/api/room/invite/finish')
+  await join(phone, link, PASSPHRASE)
+  const laptop = await device({
+    hybrid: [phone.authenticator],
+  })
+  await loseAnswer(laptop.page, '**/api/room/passkeys/finish')
+  await laptop.page.goto(room.url)
+  await laptop.page.getByTestId('enter-room').click()
+  await laptop.page.getByTestId('open-settings').click()
+  await laptop.page.getByTestId('add-passkey').click()
+  await expect(laptop.page.getByTestId('passkey-added')).toBeVisible()
+  await expect(laptop.page.getByTestId('passkey-count')).toHaveText('Passkeys registered: 2 of 5')
+})
+
 test.describe('a request that the browser sends again by itself, because the answer was lost,', () => {
   test('creates and sets up the room once', async ({ device }) => {
     const { page, authenticator } = await device()

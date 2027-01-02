@@ -10,7 +10,7 @@ import type {
 import type { CreatedPasskey } from './passkey.ts'
 import { deriveInviteAccess, inviteIdOf, isInviteSecret, unwrapInvitedMasterKey } from '../crypto/invite.ts'
 import { importMasterKey, wrapMasterKey } from '../crypto/master.ts'
-import { post } from './api.ts'
+import { post, postUntilAnswered } from './api.ts'
 import { saveMasterKey } from './keystore.ts'
 import { once } from './passkey.ts'
 
@@ -85,7 +85,7 @@ export async function finishInvite(input: {
     credential: input.created.credential,
     wrappedKey,
   }
-  const { session } = await post<InviteFinishResponse>('/api/room/invite/finish', body)
+  const { session } = await postUntilAnswered<InviteFinishResponse>('/api/room/invite/finish', body)
   await saveMasterKey({
     key: await importMasterKey(opened.masterKey),
     keyVersion: wrappedKey.keyVersion,
