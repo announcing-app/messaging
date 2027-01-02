@@ -185,6 +185,8 @@ app.use('/api/*', (c, next) => c.req.path === IMAGES_PATH
 
 app.get('/api/site', async (c) => {
   const place = await placeOf(c)
+  if (place.kind !== 'room' && passOf(c))
+    clearPass(c)
   if (place.kind === 'base') {
     const { creation, challenge } = await readSettings(c.env.DB)
     return c.json<SiteResponse>({

@@ -47,6 +47,7 @@ describe('a room with an address of its own', () => {
         origin: roomOrigin('lunch-club'),
       },
     })
+    expect(owner.pass(roomId)).toBeUndefined()
     expect(await owner.get<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/passes`)).toMatchObject({
       status: 404,
       body: { error: 'room_not_found' },

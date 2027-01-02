@@ -171,14 +171,25 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
   },
 }
 
-async function attempt(context: OperatorContext, text: string): Promise<OperatorResult> {
+function read(text: string): Input | undefined {
   try {
     const input: unknown = JSON.parse(text)
-    if (!isObject(input) || typeof input.do !== 'string' || !Object.hasOwn(HANDLERS, input.do))
-      return refuse('Unknown command.')
-    console.warn(`Operator command: ${input.do}${typeof input.room === 'string'
-      ? ` ${input.room}`
-      : ''}`)
+    return isObject(input)
+      ? input
+      : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+async function perform(context: OperatorContext, input: Input | undefined): Promise<OperatorResult> {
+  if (typeof input?.do !== 'string' || !Object.hasOwn(HANDLERS, input.do))
+    return refuse('Unknown command.')
+  console.warn(`Operator command: ${input.do}${typeof input.room === 'string'
+    ? ` ${input.room}`
+    : ''}`)
+  try {
     return await HANDLERS[input.do as OperatorCommand['do']](context, input)
   }
   catch (error) {
@@ -189,17 +200,29 @@ async function attempt(context: OperatorContext, text: string): Promise<Operator
 
 export async function runOperations(context: OperatorContext): Promise<void> {
   const { db, now } = context
-  const { results } = await db.prepare('SELECT id, command FROM operations WHERE started_at IS NULL ORDER BY requested_at LIMIT ?')
-    .bind(BATCH)
-    .all<{ id: string, command: string }>()
-  if (results.length === 0)
+  if (!await db.prepare('SELECT 1 FROM operations WHERE started_at IS NULL LIMIT 1').first())
     return
-  await db.prepare('DELETE FROM operations WHERE requested_at < ?').bind(now - DAY).run()
-  for (const { id, command } of results) {
-    const claimed = await db.prepare('UPDATE operations SET started_at = ? WHERE id = ? AND started_at IS NULL').bind(now, id).run()
-    if (claimed.meta.changes !== 1)
-      continue
-    const result = await attempt(context, command)
+  const { results: claimed } = await db.prepare(
+    `UPDATE operations SET started_at = ?1
+     WHERE started_at IS NULL AND id IN (SELECT id FROM operations WHERE started_at IS NULL ORDER BY requested_at LIMIT ?2)
+     RETURNING id, command, requested_at`,
+  ).bind(now, BATCH).all<{ id: string, command: string, requested_at: number }>()
+  const requests = claimed.sort((a, b) => a.requested_at - b.requested_at).map(({ id, command }) => ({
+    id,
+    input: read(command),
+  }))
+
+  async function finish({ id, input }: typeof requests[number]): Promise<void> {
+    const result = await perform(context, input)
     await db.prepare('UPDATE operations SET result = ? WHERE id = ?').bind(JSON.stringify(result), id).run()
   }
+
+  if (requests.every(({ input }) => input?.do === 'delete')) {
+    await Promise.all(requests.map(finish))
+  }
+  else {
+    for (const request of requests)
+      await finish(request)
+  }
+  await db.prepare('DELETE FROM operations WHERE requested_at < ?').bind(now - DAY).run()
 }

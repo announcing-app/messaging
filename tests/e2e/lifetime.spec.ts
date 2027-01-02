@@ -39,9 +39,7 @@ test.describe('deleting a room', () => {
       await expect.poll(() => authenticator.credentials()).toEqual([])
       await page.reload()
       await expect(page.getByTestId('not-found')).toContainText('The room was deleted, or the address is wrong')
-      expect((await context.cookies(room.url)).length).toBe(page === admin.page
-        ? 0
-        : 1)
+      expect(await context.cookies(room.url)).toEqual([])
     }
     await away.page.goto(room.url)
     await expect(away.page.getByTestId('not-found')).toBeVisible()

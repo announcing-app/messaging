@@ -213,6 +213,30 @@ describe('running the commands', () => {
     })
   })
 
+  it('keeps the order in which the commands were given', async () => {
+    const { roomId } = await room()
+    const now = Date.now()
+    await request('z-first', { do: 'alias', room: roomId, alias: 'ordered' }, now)
+    await request('a-second', { do: 'show', room: 'ordered' }, now + 1)
+    await request('b-third', { do: 'delete', room: 'ordered' }, now + 2)
+    await operate({ do: 'status' })
+    const { results } = await env.DB.prepare(`SELECT id, result FROM operations WHERE id IN ('z-first', 'a-second', 'b-third')`).all<{ id: string, result: string }>()
+    const answers = Object.fromEntries(results.map(row => [row.id, (JSON.parse(row.result) as OperatorResult).ok]))
+    expect(answers).toEqual({ 'z-first': true, 'a-second': true, 'b-third': true })
+  })
+
+  it('deletes many rooms at once, and one that is named twice only once', async () => {
+    const rooms = [await room(), await room(), await room()]
+    for (const [index, { roomId }] of [...rooms, rooms[0]!].entries())
+      await request(`delete-${index}`, { do: 'delete', room: roomId })
+    await new Browser().post(`${BASE_ORIGIN}/api/operations`)
+    for (const { owner, roomId } of rooms) {
+      expect((await owner.site(roomId)).status).toBe(404)
+      expect(await exports.Room.getByName(roomId).schemaVersion()).toBe(0)
+    }
+    expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM operations WHERE id LIKE 'delete-%' AND result IS NULL`).first('n')).toBe(0)
+  })
+
   it('forgets what nobody came back for', async () => {
     await request('old', { do: 'status' }, Date.now() - 2 * DAY)
     await operate({ do: 'status' })

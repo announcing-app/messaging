@@ -367,7 +367,9 @@ describe('an admin who deletes the room', () => {
     expect(await tables()).toEqual([])
     expect(await alarmAt()).toBeNull()
 
+    expect(guest.browser.pass(roomId)).toBeDefined()
     expect((await guest.browser.site(roomId)).body).toEqual({ kind: 'none' })
+    expect(guest.browser.pass(roomId)).toBeUndefined()
     expect(await guest.browser.get(`${roomOrigin(roomId)}/api/room/passes`)).toMatchObject({
       status: 404,
       body: { error: 'room_not_found' },
