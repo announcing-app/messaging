@@ -1,4 +1,5 @@
 <script lang='ts'>
+  import type { Snippet } from 'svelte'
   import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
   import type { ChatMember, ChatMessage, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { ImageInfo } from '../crypto/image.ts'
@@ -13,9 +14,9 @@
   import { isContent, MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
   import { openImageInfo } from '../crypto/image.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
-  import { openDisplayName, openIcon } from '../crypto/profile.ts'
+  import { sealPreview } from '../crypto/preview.ts'
+  import { openIcon } from '../crypto/profile.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
-  import { unsealText } from '../crypto/sealed.ts'
   import { ApiError, errorCode } from '../lib/api.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { imageLabel } from '../lib/format.ts'
@@ -23,7 +24,10 @@
   import { loadMasterKey } from '../lib/keystore.ts'
   import { linkify } from '../lib/linkify.ts'
   import { deleteMessages } from '../lib/messages.ts'
+  import { openName } from '../lib/names.ts'
   import { passkeyNotice } from '../lib/notices.ts'
+  import { showUnread } from '../lib/notifications.ts'
+  import { watchPresence } from '../lib/presence.ts'
   import { fetchIcon, iconUrl } from '../lib/profile.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
@@ -33,11 +37,12 @@
   import Thumbnail from './Thumbnail.svelte'
   import Viewer from './Viewer.svelte'
 
-  const { roomId, session, thumbnails, hidden, onSettings, onImages, onAdmin, onRole, onMembers, onImageArrived, onImageRemoved, onEnded }: {
+  const { roomId, session, thumbnails, hidden, offer, onSettings, onImages, onAdmin, onRole, onMembers, onImageArrived, onImageRemoved, onEnded }: {
     roomId: string
     session: RoomSession
     thumbnails: Thumbnails
     hidden: boolean
+    offer: Snippet
     onSettings: () => void
     onImages: () => void
     onAdmin: () => void
@@ -55,6 +60,7 @@
     id: string
     at: number
     body: string
+    preview: string
     text: string
     problem?: Problem
   }
@@ -181,10 +187,12 @@
   let atBottom = $state(true)
   let loadingOlder = $state(false)
   let visible = $state(document.visibilityState === 'visible')
+  let greetings = $state(0)
   let menu = $state<Menu>()
   let notice = $state<string>()
   let viewed = $state.raw<{ picture: Picture, label: string }>()
   let entry: Prepared<AuthOptionsResponse> | undefined
+  const presence = watchPresence(settle)
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
@@ -398,23 +406,12 @@
     const roomKey = key
     if (!roomKey)
       return
-    await Promise.all(current.map(async ({ userId, name, displayName }) => {
-      let shown: string | undefined
-      for (const open of [
-        displayName !== null && (() => openDisplayName(roomKey, { roomId, userId }, displayName)),
-        name !== null && (() => unsealText(roomKey, { purpose: 'username', roomId, id: userId }, name)),
-      ]) {
-        if (shown !== undefined || !open)
-          continue
-        try {
-          shown = await open()
-        }
-        catch {}
-      }
+    await Promise.all(current.map(async (member) => {
+      const shown = await openName(roomKey, roomId, member)
       if (shown === undefined)
-        names.delete(userId)
+        names.delete(member.userId)
       else
-        names.set(userId, shown)
+        names.set(member.userId, shown)
     }))
   }
 
@@ -464,7 +461,7 @@
     if (first && timeline.more && !loadingOlder && list.scrollTop < OLDER_TRIGGER)
       loadingOlder = connection?.send({ t: 'history', before: first.seq }) ?? false
     const last = timeline.messages.at(-1)
-    if (last && last.seq > readSeq && atBottom && !hidden && visible && connection?.send({ t: 'read', seq: last.seq })) {
+    if (last && last.seq > readSeq && atBottom && !hidden && presence.present() && connection?.send({ t: 'read', seq: last.seq })) {
       readSeq = last.seq
       unread = 0
     }
@@ -489,6 +486,7 @@
       members = frame.members
       readSeq = frame.readSeq
       unread = frame.unread
+      greetings++
       loadingOlder = false
       if (fresh) {
         unreadFrom = frame.unread > 0
@@ -499,7 +497,7 @@
       outgoing = outgoing.filter(item => !stored.has(item.id) && !(item.kind === 'image' && item.stored))
       for (const item of outgoing) {
         if (item.kind === 'text' && !item.problem)
-          connection?.send({ t: 'send', id: item.id, body: item.body })
+          send(item)
         else if (item.problem === 'offline')
           retry(item.id)
       }
@@ -595,20 +593,26 @@
       : item)
   }
 
+  function send({ id, body, preview }: OutgoingText) {
+    connection?.send({ t: 'send', id, body, preview })
+  }
+
   async function post(roomKey: CryptoKey, text: string) {
     const id = randomToken(16)
-    const body = await sealMessage(roomKey, { roomId, sender: session.userId, id }, { text })
+    const binding = { roomId, sender: session.userId, id }
+    const item: OutgoingText = {
+      kind: 'text',
+      id,
+      at: Date.now(),
+      body: await sealMessage(roomKey, binding, { text }),
+      preview: await sealPreview(roomKey, binding, text),
+      text,
+    }
     outgoing = [
       ...outgoing,
-      {
-        kind: 'text',
-        id,
-        at: Date.now(),
-        body,
-        text,
-      },
+      item,
     ]
-    connection?.send({ t: 'send', id, body })
+    send(item)
     await tick()
     toBottom()
   }
@@ -709,7 +713,7 @@
     if (item.kind === 'image')
       enqueue(id)
     else
-      connection?.send({ t: 'send', id, body: item.body })
+      send(item)
   }
 
   async function react(id: string, emoji: string, mine: boolean) {
@@ -806,6 +810,11 @@
   })
 
   $effect(() => {
+    if (greetings > 0)
+      showUnread(unread).catch((error: unknown) => console.error(error))
+  })
+
+  $effect(() => {
     const badge = unread > 99
       ? '99+'
       : String(unread)
@@ -845,6 +854,7 @@
 
     return () => {
       closed = true
+      presence.stop()
       connection?.close()
       for (const userId of [
         ...icons.keys(),
@@ -876,16 +886,21 @@
     <button type='button' class='secondary' data-testid='open-settings' onclick={onSettings}>{m.home_settings()}</button>
   </header>
 
-  {#if link === 'replaced'}
-    <div class='banner' role='status' data-testid='replaced'>
-      <p>{m.chat_replaced()}</p>
-      <button type='button' class='secondary' data-testid='reconnect' onclick={() => connection?.reconnect()}>{m.chat_reconnect()}</button>
-    </div>
-  {:else if link === 'waiting' || (link === 'connecting' && timeline)}
-    <div class='banner' role='status' data-testid='reconnecting'>
-      <p>{m.chat_reconnecting()}</p>
-    </div>
-  {/if}
+  <div class='banners'>
+    {#if link === 'replaced'}
+      <div class='banner' role='status' data-testid='replaced'>
+        <p>{m.chat_replaced()}</p>
+        <button type='button' class='secondary' data-testid='reconnect' onclick={() => connection?.reconnect()}>{m.chat_reconnect()}</button>
+      </div>
+    {:else if link === 'waiting' || (link === 'connecting' && timeline)}
+      <div class='banner' role='status' data-testid='reconnecting'>
+        <p>{m.chat_reconnecting()}</p>
+      </div>
+    {/if}
+    {#if timeline}
+      {@render offer()}
+    {/if}
+  </div>
 
   <div class='body'>
     <div class='list' role='log' aria-label={m.chat_log()} data-testid='messages' data-scroller bind:this={list} onscroll={settle}>
@@ -1156,8 +1171,11 @@
     stroke-linejoin: round;
   }
 
-  .banner {
+  .banners {
     grid-row: 2;
+  }
+
+  .banner {
     display: flex;
     gap: 0.75rem;
     align-items: center;
