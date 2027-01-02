@@ -125,7 +125,7 @@ test.describe('creating a room without a code', () => {
     await page.getByTestId('create-room').click()
     await expect(page.getByTestId('notice')).toContainText('could not confirm that you are a person')
     await expect(page.getByTestId('create-room')).toBeDisabled()
-    expect(await page.evaluate('resets')).toBe(1)
+    await expect.poll(() => page.evaluate('window.resets')).toBe(1)
 
     passes = true
     await page.evaluate('solve()')

@@ -51,13 +51,13 @@
   const selectedSize = $derived(selected.reduce((total, item) => total + item.size, 0))
 
   async function reveal(images: StoredImage[]): Promise<Item[]> {
-    const key = (await loadMasterKey())?.key
+    const key = await loadMasterKey(roomId)
     return await Promise.all(images.map(async (image) => {
       let picture: Picture | undefined
       if (key) {
         try {
-          const { type } = await openImageInfo(key, { roomId, sender: image.sender, id: image.id }, image.body)
-          picture = { id: image.id, sender: image.sender, type }
+          const { image: info } = await openImageInfo(key, { roomId, sender: image.sender, id: image.id }, image.body)
+          picture = { id: image.id, sender: image.sender, type: info.type }
         }
         catch {}
       }
@@ -342,7 +342,7 @@
   }
 
   .cell.chosen::after {
-    background: var(--color-accent);
+    background: var(--color-fill);
     content: '✓';
   }
 

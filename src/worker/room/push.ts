@@ -178,7 +178,7 @@ export function composePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingP
         ...subject,
         kind: row.kind as ContentKind,
         preview: row.preview,
-        sender: { userId: row.sender, name: row.name, displayName: row.display_name },
+        sender: { userId: row.sender, name: row.name ?? '', displayName: row.display_name },
       }
   return {
     target: { endpoint, p256dh: row.p256dh, auth: row.auth },

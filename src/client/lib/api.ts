@@ -1,5 +1,8 @@
 import type { ApiErrorCode } from '../../shared/api.ts'
 
+export const ANSWER_TIMEOUT = 60_000
+const REPEAT_DELAYS = [500, 1500]
+
 export class ApiError extends Error {
   override readonly name = 'ApiError'
   readonly status: number
@@ -18,19 +21,28 @@ export class ApiError extends Error {
 
 interface Speaker {
   roomId: string
+  member: string | undefined
   onMoved: () => void
 }
 
 let speaker: Speaker | undefined
 
 export function speakFor(roomId: string, onMoved: () => void): void {
-  speaker = { roomId, onMoved }
+  speaker = { roomId, member: undefined, onMoved }
+}
+
+export function speakAs(member: string | undefined): void {
+  if (speaker)
+    speaker.member = member
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
-  if (speaker)
+  if (speaker) {
     headers.set('X-Room', speaker.roomId)
+    if (speaker.member !== undefined)
+      headers.set('X-Member', speaker.member)
+  }
   const response = await fetch(path, { ...init, headers })
   if (response.ok)
     return response
@@ -39,6 +51,14 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     throw error
   speaker.onMoved()
   return await new Promise(() => {})
+}
+
+export function wasRefused(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status < 500
+}
+
+export function refusedForGood(error: unknown): boolean {
+  return wasRefused(error) && error.code !== 'slow_down'
 }
 
 export function errorCode(error: unknown): ApiErrorCode | undefined {
@@ -67,8 +87,12 @@ async function failure(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, remaining)
 }
 
-async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  return await read(await request(path, init)) as T
+async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await request(path, {
+    signal: AbortSignal.timeout(ANSWER_TIMEOUT),
+    ...init,
+  })
+  return await response.json() as T
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -81,6 +105,20 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+}
+
+export async function postUntilAnswered<T>(path: string, body: unknown): Promise<T> {
+  for (const delay of REPEAT_DELAYS) {
+    try {
+      return await post<T>(path, body)
+    }
+    catch (error) {
+      if (!(error instanceof TypeError))
+        throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+  return await post<T>(path, body)
 }
 
 export async function postForm<T>(path: string, form: FormData, signal: AbortSignal): Promise<T> {

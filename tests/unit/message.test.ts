@@ -2,13 +2,14 @@ import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { importMasterKey } from '../../src/client/crypto/master.ts'
-import { normalizeMessageText, openMessage, sealMessage } from '../../src/client/crypto/message.ts'
+import { normalizeMessageText, openMessage, sealContent, sealMessage } from '../../src/client/crypto/message.ts'
 import { seal } from '../../src/client/crypto/sealed.ts'
 import { fromBase64Url, toBase64Url, utf8 } from '../../src/shared/base64url.ts'
 import { SEALED_MESSAGE_PATTERN } from '../../src/shared/chat.ts'
 
 const raw = Uint8Array.from({ length: 32 }, (_, i) => 255 - i)
 const binding = { roomId: 'k7m2p9xq', sender: 'AAECAwQFBgcICQoLDA0ODw', id: 'EBESExQVFhcYGRobHB0eHw' }
+const at = 1798848000000
 
 function master(bytes = raw): Promise<CryptoKey> {
   return importMasterKey(bytes.slice())
@@ -29,15 +30,15 @@ describe('message text', () => {
 describe('sealed messages', () => {
   it('open for the same room key, room, sender and message', async () => {
     const key = await master()
-    const sealed = await sealMessage(key, binding, { text: 'こんにちは\n"quoted" \u{1F600}' })
+    const sealed = await sealMessage(key, binding, { text: 'こんにちは\n"quoted" \u{1F600}', at })
     expect(sealed).toMatch(SEALED_MESSAGE_PATTERN)
-    expect(await openMessage(key, binding, sealed)).toEqual({ text: 'こんにちは\n"quoted" \u{1F600}' })
-    expect(await sealMessage(key, binding, { text: 'こんにちは' })).not.toBe(await sealMessage(key, binding, { text: 'こんにちは' }))
+    expect(await openMessage(key, binding, sealed)).toEqual({ text: 'こんにちは\n"quoted" \u{1F600}', at })
+    expect(await sealMessage(key, binding, { text: 'こんにちは', at })).not.toBe(await sealMessage(key, binding, { text: 'こんにちは', at }))
   })
 
   it('do not open when the room, the sender or the identifier differs, or the data was altered', async () => {
     const key = await master()
-    const sealed = await sealMessage(key, binding, { text: 'hello' })
+    const sealed = await sealMessage(key, binding, { text: 'hello', at })
     await expect(openMessage(key, { ...binding, roomId: 'w3e5r7t9' }, sealed)).rejects.toThrow()
     await expect(openMessage(key, { ...binding, sender: 'BAECAwQFBgcICQoLDA0ODw' }, sealed)).rejects.toThrow()
     await expect(openMessage(key, { ...binding, id: 'FBESExQVFhcYGRobHB0eHw' }, sealed)).rejects.toThrow()
@@ -54,12 +55,13 @@ describe('sealed messages', () => {
       'y',
       'yes',
       'no',
-      'x'.repeat(40),
+      'x'.repeat(23),
     ])
-      lengths.add((await sealMessage(key, binding, { text })).length)
+      lengths.add((await sealMessage(key, binding, { text, at })).length)
     expect([...lengths]).toEqual([124])
     expect((await sealMessage(key, binding, {
       text: 'x'.repeat(60),
+      at,
     })).length).toBe(210)
 
     for (const text of [
@@ -67,7 +69,7 @@ describe('sealed messages', () => {
       '\u0001'.repeat(5000),
       '"'.repeat(5000),
     ]) {
-      const sealed = await sealMessage(key, binding, { text })
+      const sealed = await sealMessage(key, binding, { text, at })
       expect(sealed).toMatch(SEALED_MESSAGE_PATTERN)
       expect((await openMessage(key, binding, sealed)).text).toBe(text)
     }
@@ -82,15 +84,31 @@ describe('sealed messages', () => {
       bytes[utf8(text).length] = 0x80
       return bytes
     }
-    await expect(openMessage(key, binding, await seal(key, context, padded('{"text":7}')))).rejects.toThrow(/Malformed/)
+    for (const content of [
+      '{"text":7,"at":1}',
+      '{"text":"x"}',
+      '{"text":"x","at":"1"}',
+      '{"text":"x","at":0}',
+      '{"text":"x","at":8640000000000001}',
+      '{"text":"x","at":9000000000000000}',
+      '{"text":"","at":1}',
+      '{"at":1}',
+    ])
+      await expect(openMessage(key, binding, await seal(key, context, padded(content))), content).rejects.toThrow(/Malformed/)
+    await expect(openMessage(key, binding, await sealContent(key, binding, {
+      text: 'x'.repeat(5001),
+      at,
+    } as { at: number }))).rejects.toThrow(/Malformed/)
     await expect(openMessage(key, binding, await seal(key, context, padded('[]')))).rejects.toThrow(/Malformed/)
     await expect(openMessage(key, binding, await seal(key, context, padded('not json')))).rejects.toThrow()
-    await expect(openMessage(key, binding, await seal(key, context, utf8('{"text":"x"}')))).rejects.toThrow(/Malformed/)
-    expect(await openMessage(key, binding, await seal(key, context, padded('{"text":"ok","later":1}')))).toEqual({ text: 'ok' })
+    await expect(openMessage(key, binding, await seal(key, context, utf8('{"text":"x","at":1}')))).rejects.toThrow(/Malformed/)
+    expect(await openMessage(key, binding, await seal(key, context, padded('{"text":"ok","at":1,"later":1}')))).toEqual({ text: 'ok', at: 1 })
+    const { at: last } = await openMessage(key, binding, await seal(key, context, padded('{"text":"ok","at":8640000000000000}')))
+    expect(() => new Intl.DateTimeFormat('en').format(last)).not.toThrow()
   })
 
   it('use a key for this one message, in the documented layout', async () => {
-    const sealed = await sealMessage(await master(), binding, { text: 'hello' })
+    const sealed = await sealMessage(await master(), binding, { text: 'hello', at })
     const data = Buffer.from(sealed, 'base64url')
     expect(data[0]).toBe(1)
     const id = 'AAECAwQFBgcICQoLDA0ODw.EBESExQVFhcYGRobHB0eHw'
@@ -102,7 +120,7 @@ describe('sealed messages', () => {
       decipher.update(data.subarray(13, data.length - 16)),
       decipher.final(),
     ])
-    const json = '{"text":"hello"}'
+    const json = '{"text":"hello","at":1798848000000}'
     expect(plain).toEqual(Buffer.concat([
       Buffer.from(json),
       Buffer.from([0x80]),

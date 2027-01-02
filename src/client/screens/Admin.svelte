@@ -6,7 +6,7 @@
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, normalizeRoomName, PASSPHRASE_MIN_LENGTH, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, STORAGE_WARNING } from '../../shared/images.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { createInvite, fetchAdmin, renameMember, renameRoom, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
+  import { clearProfile, createInvite, fetchAdmin, renameMember, renameRoom, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
@@ -43,6 +43,7 @@
   let masterKey: Uint8Array<ArrayBuffer> | undefined
   let entry: Prepared<AuthOptionsResponse> | undefined
   let actions = 0
+  let gone = false
 
   const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
   const selected = $derived(view?.members.find(member => member.userId === selectedId))
@@ -117,7 +118,9 @@
         ? notice(error)
         : passkeyNotice(error, m.error_passkey_cancelled()))
     }
-    if (!key)
+    if (gone)
+      key?.fill(0)
+    if (gone || !key)
       return lock(m.enter_locked())
     try {
       view = await fetchAdmin(roomId)
@@ -125,6 +128,10 @@
     catch (error) {
       key.fill(0)
       return lock(notice(error))
+    }
+    if (gone) {
+      key.fill(0)
+      return
     }
     masterKey = key
     roomName = view.roomName
@@ -267,7 +274,10 @@
 
   onMount(prepareQuietly)
 
-  onDestroy(() => masterKey?.fill(0))
+  onDestroy(() => {
+    gone = true
+    masterKey?.fill(0)
+  })
 </script>
 
 <div class='screen' data-testid='admin' data-phase={phase}>
@@ -317,6 +327,7 @@
         onRevokeInvite={() => update(() => revokeInvite(roomId, selected.userId))}
         onRole={admin => changeRole(selected, admin)}
         onSuspend={() => suspend(selected)}
+        onClear={() => update(() => clearProfile(roomId, selected.userId))}
         onRevokePass={passId => update(() => revokeMemberPass(roomId, selected.userId, passId))}
       />
     {/key}
@@ -326,6 +337,9 @@
     {/if}
     {#if view.deletion}
       <p class='value' data-testid='deletion'>{deletionText(view.deletion.reason, view.deletion.at)}</p>
+    {/if}
+    {#if filled >= STORAGE_WARNING}
+      <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
     {/if}
 
     <section>
@@ -350,6 +364,7 @@
             autocapitalize='off'
             autocorrect='off'
             spellcheck='false'
+            writingsuggestions='false'
             required
           />
         </label>
@@ -366,29 +381,20 @@
       {/if}
     </section>
 
-    <section data-testid='storage'>
-      <h2>{m.storage_title()}</h2>
-      <p data-testid='storage-use'>{m.storage_use({
-        used: formatSize(view.storage.used),
-        capacity: formatSize(view.storage.capacity),
-      })}</p>
-      <div class={[
-        'meter',
-        { low: filled >= STORAGE_WARNING },
-      ]} aria-hidden='true'>
-        <span style:width='{Math.min(filled, 1) * 100}%'></span>
-      </div>
-      {#if filled >= STORAGE_WARNING}
-        <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
+    <section>
+      <h2>{m.invite_title()}</h2>
+      {#if full}
+        <p data-testid='member-limit'>{m.invite_limit({ limit: view.memberLimit })}</p>
+      {:else}
+        <form onsubmit={inviteNew}>
+          <label>
+            <span>{m.invite_name_label()}</span>
+            <input spellcheck='false' writingsuggestions='false' type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
+          </label>
+          <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
+          <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
+        </form>
       {/if}
-      {#if view.storage.expands}
-        <p class='note' data-testid='storage-expands'>{m.storage_expands({
-          days: EXPANSION_DAYS,
-          writers: EXPANSION_WRITERS,
-          capacity: formatSize(EXPANDED_CAPACITY),
-        })}</p>
-      {/if}
-      <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
     </section>
 
     <section>
@@ -404,6 +410,9 @@
               <span class='who'>
                 <span class='name'>{nameOf(member)}</span>
                 <span class='tags'>
+                  {#if member.displayName && member.displayName !== member.name}
+                    <span data-testid='shown-as'>{m.member_shown_as({ name: member.displayName })}</span>
+                  {/if}
                   {#if member.userId === view.userId}
                     <span>{m.member_you()}</span>
                   {/if}
@@ -423,22 +432,6 @@
     </section>
 
     <section>
-      <h2>{m.invite_title()}</h2>
-      {#if full}
-        <p data-testid='member-limit'>{m.invite_limit({ limit: view.memberLimit })}</p>
-      {:else}
-        <form onsubmit={inviteNew}>
-          <label>
-            <span>{m.invite_name_label()}</span>
-            <input type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
-          </label>
-          <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
-          <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
-        </form>
-      {/if}
-    </section>
-
-    <section>
       <h2>{m.joining_title()}</h2>
       {#if view.joiningPaused}
         <p class='value' data-testid='joining-state'>{m.joining_paused_body()}</p>
@@ -449,12 +442,34 @@
       {/if}
     </section>
 
+    <section data-testid='storage'>
+      <h2>{m.storage_title()}</h2>
+      <p data-testid='storage-use'>{m.storage_use({
+        used: formatSize(view.storage.used),
+        capacity: formatSize(view.storage.capacity),
+      })}</p>
+      <div class={[
+        'meter',
+        { low: filled >= STORAGE_WARNING },
+      ]} aria-hidden='true'>
+        <span style:width='{Math.min(filled, 1) * 100}%'></span>
+      </div>
+      {#if view.storage.expands}
+        <p class='note' data-testid='storage-expands'>{m.storage_expands({
+          days: EXPANSION_DAYS,
+          writers: EXPANSION_WRITERS,
+          capacity: formatSize(EXPANDED_CAPACITY),
+        })}</p>
+      {/if}
+      <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
+    </section>
+
     <section>
       <h2>{m.room_name_title()}</h2>
       <form onsubmit={changeRoomName}>
         <label>
           <span>{m.base_create_name()}</span>
-          <input type='text' bind:value={roomName} data-testid='room-name-input' autocomplete='off' required />
+          <input spellcheck='false' writingsuggestions='false' type='text' bind:value={roomName} data-testid='room-name-input' autocomplete='off' required />
         </label>
         <p class='note'>{m.room_name_note()}</p>
         <button type='submit' class='secondary' data-testid='save-room-name' disabled={phase !== 'ready'}>{m.room_name_save()}</button>

@@ -45,6 +45,13 @@ describe('links in a message', () => {
     expect(links('https://example.com/a, https://example.com/b; ok')).toEqual(['https://example.com/a', 'https://example.com/b'])
   })
 
+  it('takes no longer for a message that was made to be slow', () => {
+    for (const ending of [')', '(', ')(', '.)', ']})'])
+      expect(links(`https://a${ending.repeat(200_000)}`), ending).toEqual(['https://a'])
+    expect(links(`https://a${'()'.repeat(100_000)}`)[0]).toHaveLength(200_009)
+    expect(links(`https://a/${'('.repeat(100_000)}${')'.repeat(100_000)}`)[0]).toHaveLength(200_010)
+  }, 1000)
+
   it('stops where Japanese text begins', () => {
     expect(links('\u5730\u56F3\u306Fhttps://example.com/map\u306B\u3042\u308A\u307E\u3059\u3002')).toEqual(['https://example.com/map'])
     expect(links('https://example.com/a\u3001https://example.com/b\u3002')).toEqual(['https://example.com/a', 'https://example.com/b'])

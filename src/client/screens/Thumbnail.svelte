@@ -8,12 +8,11 @@
   } = $props()
 
   let frame = $state<HTMLElement>()
-  const id = $derived(picture.id)
-  const src = $derived(thumbnails.url(id))
+  const src = $derived(thumbnails.url(picture))
 
   $effect(() => {
     const element = frame
-    const current = id
+    const current = picture
     if (!element)
       return
     let shown = false
@@ -23,7 +22,7 @@
         return
       shown = near
       if (near)
-        thumbnails.show(picture)
+        thumbnails.show(current)
       else
         thumbnails.hide(current)
     }, {

@@ -29,6 +29,7 @@ export async function submitRoom(page: Page, name: string): Promise<CreatedRoom>
   await page.getByLabel(/^Room (?:name|名)$/).fill(name)
   await page.getByTestId('create-room').click()
   await expect(page.getByTestId('setup')).toHaveAttribute('data-phase', 'ready')
+  await page.getByTestId('own-name').fill('Owner')
   const setupUrl = page.url()
   const id = new URL(setupUrl).hostname.split('.')[0]!
   noteRoom(id)

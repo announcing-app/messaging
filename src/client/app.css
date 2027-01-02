@@ -5,9 +5,10 @@
   --color-text: #111827;
   --color-text-muted: #6b7280;
   --color-accent: #2563eb;
-  --color-on-accent: #ffffff;
-  --color-own-message: #2563eb;
   --color-danger: #b91c1c;
+  --color-fill: #2563eb;
+  --color-danger-fill: #b91c1c;
+  --color-on-fill: #ffffff;
   --radius: 0.75rem;
   --content-width: 40rem;
 
@@ -25,7 +26,6 @@
     --color-text: #f3f4f6;
     --color-text-muted: #9ca3af;
     --color-accent: #3b82f6;
-    --color-on-accent: #ffffff;
     --color-danger: #f87171;
   }
 }
@@ -61,10 +61,10 @@ button {
   width: 100%;
   min-height: 3rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--color-accent);
+  border: 1px solid var(--color-fill);
   border-radius: var(--radius);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+  background: var(--color-fill);
+  color: var(--color-on-fill);
   font-weight: 600;
   cursor: pointer;
 }

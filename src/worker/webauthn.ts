@@ -1,5 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON, WebAuthnCredential } from '@simplewebauthn/server'
 import { verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server'
+import { decodeAttestationObject } from '@simplewebauthn/server/helpers'
 import { fromBase64Url, randomToken } from '../shared/base64url.ts'
 
 export interface RelyingParty {
@@ -11,7 +12,20 @@ export function newChallenge(): string {
   return randomToken(32)
 }
 
+export function namesNoMaker(attestationObject: string): boolean {
+  try {
+    const attestation = decodeAttestationObject(fromBase64Url(attestationObject))
+    const format = attestation.get('fmt')
+    return format === 'none' || (format === 'packed' && attestation.get('attStmt').get('x5c') === undefined)
+  }
+  catch {
+    return false
+  }
+}
+
 export async function verifyRegistration(rp: RelyingParty, challenge: string, response: RegistrationResponseJSON) {
+  if (!namesNoMaker(response.response.attestationObject))
+    throw new Error('The attestation would have to be looked up')
   const result = await verifyRegistrationResponse({
     response,
     expectedChallenge: challenge,

@@ -1,11 +1,12 @@
 import type { Page } from '@playwright/test'
+import type { RejectReason } from '../../src/shared/chat.ts'
 import type { Device, DeviceOptions } from './support/fixtures.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './support/fixtures.ts'
 import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
-import { fileOf, look, picture, sendPictures, withExif } from './support/pictures.ts'
-import { site } from './support/site.ts'
+import { fileOf, keepFiles, look, picture, sendPictures, withExif } from './support/pictures.ts'
+import { DEPLOYED, site } from './support/site.ts'
 import { storedFiles } from './support/state.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -20,6 +21,7 @@ const ENDS: [number, number][] = [
 
 async function roomOfTwo(device: (options?: DeviceOptions) => Promise<Device>, name: string) {
   const admin = await device()
+  await keepFiles(admin.context)
   const room = await openRoomWithPassphrase(admin, name, PASSPHRASE)
   const link = await inviteMember(admin.page, 'Hana')
   await backToChat(admin.page)
@@ -38,7 +40,7 @@ async function openImages(page: Page) {
 }
 
 test.describe('images', () => {
-  test('a member sends images, and the others see them, small and large', async ({ device }) => {
+  test('a member sends images, and the others see them, small and large', DEPLOYED, async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Pictures')
     await sendMessage(admin.page, 'Show me')
     await sendPictures(member.page, [
@@ -211,6 +213,14 @@ test.describe('images', () => {
     await page.route('**/api/room/images', route => route.abort())
     await page.getByTestId('retry').click()
     await expect(problem).toContainText('This message was not sent.')
+    await page.unroute('**/api/room/images')
+    await page.route('**/api/room/images', route => route.fulfill({
+      status: 429,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'slow_down' }),
+    }))
+    await page.getByTestId('retry').click()
+    await expect(problem).toContainText('This message was not sent.')
     await expect(images(admin.page)).toHaveCount(0)
     await page.unroute('**/api/room/images')
     await page.getByTestId('retry').click()
@@ -290,7 +300,7 @@ test.describe('the list of images', () => {
     await expect(member.page.getByTestId('selection-size')).toHaveText('Selected: 2 (0.1 MB)')
     expect(await horizontalOverflow(member.page)).toBe(0)
     await member.page.getByTestId('delete-images').click()
-    await expect(member.page.getByTestId('selection')).toContainText('Delete the selected images (2)? They are removed for everyone and cannot be restored.')
+    await expect(member.page.getByTestId('selection')).toContainText('Delete the selected images (2)? They disappear from the room for everyone and cannot be restored.')
     await member.page.getByTestId('delete-images-yes').click()
     await expect(cells).toHaveCount(2)
     await expect(member.page.getByTestId('images')).toHaveAttribute('data-phase', 'browse')
@@ -387,10 +397,10 @@ test.describe('storage', () => {
     await expect(admin.page.getByTestId('image')).toHaveCount(1)
   })
 
-  test('text and reactions that no longer fit are not lost silently', async ({ device }) => {
+  test('text and reactions that the room does not take are not lost silently', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Brimful')
     const { page } = member
-    let full = false
+    let reason: RejectReason | undefined
     await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
       const server = route.connectToServer()
       route.onMessage((data) => {
@@ -398,8 +408,8 @@ test.describe('storage', () => {
         const frame = text.startsWith('{')
           ? JSON.parse(text) as { t: string, id?: string }
           : undefined
-        if (full && (frame?.t === 'send' || frame?.t === 'react'))
-          route.send(JSON.stringify({ t: 'rejected', id: frame.id, reason: 'storage_full' }))
+        if (reason && (frame?.t === 'send' || frame?.t === 'react'))
+          route.send(JSON.stringify({ t: 'rejected', id: frame.id, reason }))
         else
           server.send(data)
       })
@@ -408,7 +418,7 @@ test.describe('storage', () => {
     await sendMessage(admin.page, 'How are you?')
     await expect(page.getByTestId('message-text')).toHaveText(['How are you?'])
 
-    full = true
+    reason = 'storage_full'
     await page.getByTestId('message-menu').click()
     await page.getByTestId('react').first().click()
     await expect(page.getByTestId('chat-notice')).toContainText('This room\'s storage is full.')
@@ -418,7 +428,14 @@ test.describe('storage', () => {
     await expect(page.getByTestId('chat-notice')).toHaveCount(0)
     await expect(page.getByTestId('message-problem')).toContainText('This room\'s storage is full.')
 
-    full = false
+    reason = 'unavailable'
+    await page.getByTestId('message-menu').click()
+    await page.getByTestId('react').first().click()
+    await expect(page.getByTestId('chat-notice')).toHaveText('Something went wrong. Try again.')
+    await page.getByTestId('retry').click()
+    await expect(page.getByTestId('message-problem')).toContainText('This message was not sent.')
+
+    reason = undefined
     await page.getByTestId('retry').click()
     await expect(page.getByTestId('message').last()).toHaveAttribute('data-state', 'sent')
     await expect(admin.page.getByTestId('message-text')).toHaveText(['How are you?', 'Fine'])
@@ -453,7 +470,7 @@ test.describe('Japanese', () => {
     await page.getByTestId('image').click()
     await expect(page.getByTestId('selection-size')).toHaveText('1 枚を選択中(0.1 MB)')
     await page.getByTestId('delete-images').click()
-    await expect(page.getByTestId('selection')).toContainText('選んだ 1 枚の画像を削除しますか? 全員の画面から消え、元に戻せません。')
+    await expect(page.getByTestId('selection')).toContainText('選んだ 1 枚の画像を削除しますか? 全員の Room から消え、元に戻せません。')
     expect(await horizontalOverflow(page)).toBe(0)
     await page.getByTestId('cancel-selection').click()
     await page.getByTestId('images-back').click()

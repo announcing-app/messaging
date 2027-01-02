@@ -12,14 +12,18 @@ import type { WaitingPush } from './push.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
+import { BUILD } from '../../shared/build.ts'
 import { CLOSE_CODES, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { decodeUserHandle, encodeUserHandle, newUserId } from '../../shared/handle.ts'
+import { MESSAGE_OVERHEAD } from '../../shared/images.ts'
 import { SEALED_PREVIEW_PATTERN } from '../../shared/push.ts'
+import { logProblem } from '../log.ts'
 import { deliver } from '../push/deliver.ts'
 import { newVapidKeys, vapidHeader } from '../push/vapid.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
-import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
+import { Budget, costOf } from './budget.ts'
+import { issueChallenge, newChallengeKey, passTokenFor, readChallenge } from './challenge.ts'
 import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, setReaction, storedBody, unreadCount } from './chat.ts'
 import { imagesBefore, insertImage, readImage } from './images.ts'
 import { lastWritten, nextStep, plannedDeletion } from './lifetime.ts'
@@ -58,7 +62,9 @@ export const RECENT_AUTH_LIFETIME = 10 * MINUTE
 export const INVITE_LIFETIME = 30 * DAY
 export const READ_GRACE = 2000
 export const ERASE_RETRY = HOUR
+export const REPEAT_LIFETIME = 5 * MINUTE
 
+const CONNECTION_COST = 3
 const PUSH_CONCURRENCY = 6
 const PUSH_FAILURE_DELAY = 10 * MINUTE
 
@@ -71,6 +77,7 @@ export type RoomError =
   | 'verification_failed'
   | 'unknown_credential'
   | 'not_entered'
+  | 'moved'
   | 'auth_required'
   | 'passkey_limit'
   | 'forbidden'
@@ -83,11 +90,17 @@ export type RoomError =
   | 'duplicate'
   | 'storage_full'
   | 'push_expired'
+  | 'slow_down'
   | 'bad_request'
 
 export type Result<T> =
   | { ok: true, value: T }
   | { ok: false, error: RoomError, remaining?: number }
+
+export interface PassClaim {
+  hash: string
+  member: string | undefined
+}
 
 export interface SessionState {
   session: RoomSession | null
@@ -154,6 +167,33 @@ function fail(error: RoomError): Result<never> {
   return { ok: false, error }
 }
 
+interface Registration {
+  response: RegistrationResponseJSON
+  wrappedKey: WrappedKey
+}
+
+function registration(secret: string, { response: { id, response }, wrappedKey }: Registration): string[] {
+  return [
+    secret,
+    id,
+    response.clientDataJSON,
+    response.attestationObject,
+    wrappedKey.data,
+  ]
+}
+
+function parseFrame(data: string): Partial<ClientFrame> | undefined {
+  try {
+    const frame: unknown = JSON.parse(data)
+    return typeof frame === 'object' && frame !== null
+      ? frame
+      : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 function creationOptions(input: {
   room: RoomRow
   userId: string
@@ -180,6 +220,8 @@ function creationOptions(input: {
 
 export class Room extends DurableObject<Env> {
   readonly #sql: SqlStorage
+  readonly #budget = new Budget(200, 1)
+  readonly #reading = new Budget(200, 3)
   #created: boolean
   #alarmAt: number | undefined
 
@@ -202,34 +244,36 @@ export class Room extends DurableObject<Env> {
   }
 
   override async fetch(request: Request): Promise<Response> {
-    const token = request.headers.get('X-Pass')
-    const hash = token
-      ? await hashToken(token)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
+    const query = new URL(request.url).searchParams
+    const entered = this.#pass({
+      hash: request.headers.get('X-Pass') ?? '',
+      member: query.get('member') ?? undefined,
+    }, Date.now())
+    if (!entered.ok) {
+      return new Response(null, {
+        status: entered.error === 'moved' || !this.#room()
+          ? 409
+          : 401,
+      })
+    }
+    const pass = entered.value
+    if (!this.#budget.spend(pass.user_id, CONNECTION_COST, Date.now()))
+      return new Response(null, { status: 429 })
     const pair = new WebSocketPair()
     const [client, server] = [pair[0], pair[1]]
-    if (!pass) {
-      server.accept()
-      this.#end(server, 'not_entered')
-      return new Response(null, { status: 101, webSocket: client })
-    }
-
     const open = this.ctx.getWebSockets(pass.user_id).filter(socket => socket.readyState === WebSocket.READY_STATE_OPEN)
     for (const socket of open.slice(0, Math.max(0, open.length - SOCKETS_PER_MEMBER + 1)))
       this.#end(socket, 'replaced')
     this.ctx.acceptWebSocket(server, [pass.user_id])
     const state: SocketState = { userId: pass.user_id, passId: pass.id }
     server.serializeAttachment(state)
-    server.send(JSON.stringify(this.#hello(pass.user_id, Number(new URL(request.url).searchParams.get('rev')))))
+    server.send(JSON.stringify(this.#hello(pass.user_id, Number(query.get('rev')))))
     return new Response(null, { status: 101, webSocket: client })
   }
 
   override webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): void {
     const state = socket.deserializeAttachment() as SocketState | null
-    if (!state || !this.#passIsValid(state.passId)) {
+    if (!state) {
       this.#end(socket, 'not_entered')
       return
     }
@@ -237,17 +281,30 @@ export class Room extends DurableObject<Env> {
       socket.close(1009, 'too_large')
       return
     }
-    let frame: Partial<ClientFrame>
-    try {
-      const parsed: unknown = JSON.parse(data)
-      if (typeof parsed !== 'object' || parsed === null)
-        return
-      frame = parsed
-    }
-    catch {
+    const frame = parseFrame(data)
+    const now = Date.now()
+    if (!(frame?.t === 'read' && this.#reading.spend(state.userId, 1, now)) && !this.#budget.spend(state.userId, costOf(data.length), now)) {
+      this.#end(socket, 'slow_down')
       return
     }
-    if (frame.t === 'send') {
+    try {
+      if (!this.#passIsValid(state.passId))
+        this.#end(socket, 'not_entered')
+      else if (frame)
+        this.#handle(socket, state, frame)
+    }
+    catch (error) {
+      logProblem('A frame could not be handled', error)
+      if ((frame?.t === 'send' || frame?.t === 'react') && isMessageId(frame.id))
+        this.#send(socket, { t: 'rejected', id: frame.id, reason: 'unavailable' })
+    }
+  }
+
+  #handle(socket: WebSocket, state: SocketState, frame: Partial<ClientFrame>): void {
+    if (frame.t === 'read' && Number.isSafeInteger(frame.seq)) {
+      this.#read(socket, state, frame.seq!)
+    }
+    else if (frame.t === 'send') {
       this.#receive(socket, state, frame)
     }
     else if (frame.t === 'history' && Number.isSafeInteger(frame.before)) {
@@ -257,17 +314,16 @@ export class Room extends DurableObject<Env> {
         ...pageBefore(this.#sql, frame.before),
       })
     }
-    else if (frame.t === 'read' && Number.isSafeInteger(frame.seq)) {
-      this.#read(socket, state, frame.seq!)
-    }
     else if (frame.t === 'react' && isMessageId(frame.id) && (frame.body === null || (typeof frame.body === 'string' && SEALED_REACTION_PATTERN.test(frame.body)))) {
       if (frame.body !== null && !fitsText(this.#sql, frame.body.length, Date.now())) {
         this.#send(socket, { t: 'rejected', id: frame.id, reason: 'storage_full' })
         return
       }
       const message = setReaction(this.#sql, frame.id, state.userId, frame.body)
-      if (message)
+      if (message) {
+        this.#budget.charge(state.userId, costOf(message.body?.length ?? 0) - 1, Date.now())
         this.#broadcast({ t: 'message', message })
+      }
     }
   }
 
@@ -282,6 +338,8 @@ export class Room extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.#alarmAt = undefined
+    if (this.#created)
+      this.#sql.exec('DELETE FROM invites WHERE expires_at <= ?', Date.now())
     const step = this.#created
       ? nextStep(this.#sql)
       : undefined
@@ -296,7 +354,7 @@ export class Room extends DurableObject<Env> {
         this.#wake(at)
     }
     catch (error) {
-      console.error(error)
+      logProblem('Notifications could not be sent', error)
       this.#wake(Date.now() + PUSH_FAILURE_DELAY)
     }
     this.#wakeForLife()
@@ -306,8 +364,12 @@ export class Room extends DurableObject<Env> {
     const step = this.#created
       ? nextStep(this.#sql)
       : undefined
-    if (step)
-      this.#wake(step.at)
+    if (!step)
+      return
+    this.#wake(step.at)
+    const expiry = this.#sql.exec<{ at: number | null }>('SELECT MIN(expires_at) AS at FROM invites').one().at
+    if (expiry !== null)
+      this.#wake(expiry)
   }
 
   #warn(notice: DeletionNotice): void {
@@ -339,7 +401,7 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.deleteAll()
     }
     catch (error) {
-      console.error('A room could not be erased yet', error)
+      logProblem('A room could not be erased yet', error)
       return
     }
     this.#created = false
@@ -437,6 +499,7 @@ export class Room extends DurableObject<Env> {
       : undefined
     return {
       t: 'hello',
+      build: BUILD,
       userId,
       roomName: this.#sql.exec<{ name: string }>('SELECT name FROM room').one().name,
       rev: currentRev(this.#sql),
@@ -466,17 +529,17 @@ export class Room extends DurableObject<Env> {
       return
     }
     const now = Date.now()
-    if (!fitsText(this.#sql, body.length, now)) {
+    if (!fitsText(this.#sql, MESSAGE_OVERHEAD + body.length, now)) {
       this.#send(socket, { t: 'rejected', id, reason: 'storage_full' })
       return
     }
-    const message = insertMessage(this.#sql, {
+    const message = this.ctx.storage.transactionSync(() => insertMessage(this.#sql, {
       id,
       sender: state.userId,
       kind: 'text',
       body,
       now,
-    })
+    }))
     this.#broadcast({ t: 'message', message })
     this.#announce(message, typeof preview === 'string' && SEALED_PREVIEW_PATTERN.test(preview)
       ? preview
@@ -484,10 +547,10 @@ export class Room extends DurableObject<Env> {
   }
 
   #read(socket: WebSocket, state: SocketState, seq: number): void {
-    const frame: ServerFrame = {
-      t: 'read',
-      seq: markRead(this.#sql, state.userId, seq),
-    }
+    const now = markRead(this.#sql, state.userId, seq)
+    if (now === undefined)
+      return
+    const frame: ServerFrame = { t: 'read', seq: now }
     for (const other of this.ctx.getWebSockets(state.userId)) {
       if (other !== socket)
         this.#send(other, frame)
@@ -562,12 +625,14 @@ export class Room extends DurableObject<Env> {
     return result
   }
 
-  async create(input: { roomId: string, name: string }): Promise<Result<{ setupToken: string }>> {
-    const setupToken = randomToken()
-    const hash = await hashToken(setupToken)
+  async create(input: { roomId: string, name: string, setupHash: string }): Promise<Result<null>> {
     const now = Date.now()
-    if (this.#created)
-      return fail('room_exists')
+    if (this.#created) {
+      if (!this.#roomInSetup(input.setupHash, now))
+        return fail('room_exists')
+      this.#sql.exec('UPDATE room SET name = ?', input.name)
+      return ok(null)
+    }
     migrate(this.ctx.storage)
     this.#sql.exec(
       `INSERT INTO room (singleton, id, name, created_at, challenge_key, setup_token_hash, setup_user_id, setup_expires_at)
@@ -576,24 +641,22 @@ export class Room extends DurableObject<Env> {
       input.name,
       now,
       newChallengeKey(),
-      hash,
+      input.setupHash,
       newUserId(),
       now + SETUP_LIFETIME,
     )
     this.#created = true
     this.#wakeForLife()
-    return ok({ setupToken })
+    return ok(null)
   }
 
-  async session(passToken: string | undefined): Promise<SessionState> {
-    if (!passToken)
-      return { session: null, renew: false }
-    const hash = await hashToken(passToken)
+  async session(claim: PassClaim): Promise<SessionState> {
     const now = Date.now()
     const room = this.#room()
-    const pass = this.#pass(hash, now)
-    if (!room || !pass)
+    const entered = this.#pass(claim, now)
+    if (!room || !entered.ok)
       return { session: null, renew: false }
+    const pass = entered.value
     const renew = now - pass.last_used_at >= PASS_TOUCH_INTERVAL
     if (renew)
       this.#sql.exec('UPDATE passes SET last_used_at = ? WHERE id = ?', now, pass.id)
@@ -628,9 +691,17 @@ export class Room extends DurableObject<Env> {
     rp: RelyingParty
     response: RegistrationResponseJSON
     wrappedKey: WrappedKey
+    name: string
     device: string
   }): Promise<Result<Entered>> {
+    const room = this.#room()
+    if (!room)
+      return fail('setup_unavailable')
     const hash = await hashToken(input.setupToken)
+    const { passToken, passHash } = await this.#passFor(room, registration(input.setupToken, input))
+    const before = this.#enteredBefore(passHash)
+    if (before)
+      return ok({ session: before, passToken })
     const pending = this.#roomInSetup(hash, Date.now())
     if (!pending)
       return fail('setup_unavailable')
@@ -645,42 +716,45 @@ export class Room extends DurableObject<Env> {
     catch {
       return fail('verification_failed')
     }
-    const passToken = randomToken()
-    const passHash = await hashToken(passToken)
 
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now()
-      const room = this.#roomInSetup(hash, now)
-      if (!room)
+      const meanwhile = this.#enteredBefore(passHash)
+      if (meanwhile)
+        return ok({ session: meanwhile, passToken })
+      const current = this.#roomInSetup(hash, now)
+      if (!current)
         return fail('setup_unavailable')
       if (!this.#useChallenge(challenge, now))
         return fail('challenge_expired')
-      const userId = room.setup_user_id!
-      this.#sql.exec('INSERT INTO users (id, admin, created_at) VALUES (?, 1, ?)', userId, now)
+      const userId = current.setup_user_id!
+      this.#sql.exec(
+        `INSERT INTO users (id, status, admin, name, created_at, joined_at) VALUES (?1, 'active', 1, ?2, ?3, ?3)`,
+        userId,
+        input.name,
+        now,
+      )
       if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
         throw new Error('The first passkey of a room could not be stored')
       this.#sql.exec('UPDATE room SET setup_token_hash = NULL, setup_user_id = NULL, setup_expires_at = NULL')
       this.#issuePass(passHash, userId, input.device, now)
       return ok({
-        session: this.#sessionOf(room, userId, true),
+        session: this.#sessionOf(current, userId, true),
         passToken,
       })
     })
   }
 
-  async authOptions(input: { passToken: string | undefined, rpId: string }): Promise<Result<RequestOptionsJSON>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async authOptions(input: { claim: PassClaim | undefined, rpId: string }): Promise<Result<RequestOptionsJSON>> {
     const now = Date.now()
     const room = this.#room()
     if (!room)
       return fail('room_not_found')
-    const pass = hash
-      ? this.#pass(hash, now)
-      : undefined
-    const allowCredentials = pass
-      ? this.#descriptors(pass.user_id)
+    const entered = input.claim && this.#pass(input.claim, now)
+    if (entered && !entered.ok && entered.error === 'moved')
+      return entered
+    const allowCredentials = entered?.ok
+      ? this.#descriptors(entered.value.user_id)
       : []
     return ok({
       rpId: input.rpId,
@@ -693,16 +767,24 @@ export class Room extends DurableObject<Env> {
   async authFinish(input: {
     rp: RelyingParty
     response: AuthenticationResponseJSON
-    passToken: string | undefined
+    claim: PassClaim | undefined
     device: string
   }): Promise<Result<Entered & { wrappedKey: WrappedKey }>> {
-    const replacedHash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+    const replacedHash = input.claim?.hash
     const room = this.#room()
     if (!room)
       return fail('room_not_found')
-    const challenge = await readChallenge(room.challenge_key, input.response.response.clientDataJSON, 'auth', Date.now())
+    const { id, response: { clientDataJSON, authenticatorData, signature } } = input.response
+    const { passToken, passHash } = await this.#passFor(room, [
+      id,
+      clientDataJSON,
+      authenticatorData,
+      signature,
+    ])
+    const before = this.#verifiedBefore(passHash, id)
+    if (before)
+      return ok({ ...before, passToken })
+    const challenge = await readChallenge(room.challenge_key, clientDataJSON, 'auth', Date.now())
     if (!challenge)
       return fail('challenge_expired')
     const handle = input.response.response.userHandle
@@ -727,11 +809,12 @@ export class Room extends DurableObject<Env> {
     catch {
       return fail('verification_failed')
     }
-    const passToken = randomToken()
-    const passHash = await hashToken(passToken)
 
     return this.#settled(this.ctx.storage.transactionSync(() => {
       const now = Date.now()
+      const meanwhile = this.#verifiedBefore(passHash, id)
+      if (meanwhile)
+        return ok({ ...meanwhile, passToken })
       const passkey = this.#passkey(known.id)
       const user = passkey && this.#sql.exec<{ admin: number }>(`SELECT admin FROM users WHERE id = ? AND status = 'active'`, passkey.user_id).toArray()[0]
       if (!passkey || !user)
@@ -769,25 +852,18 @@ export class Room extends DurableObject<Env> {
     }))
   }
 
-  async passkeys(passToken: string | undefined): Promise<Result<PasskeysResponse>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async passkeys(claim: PassClaim): Promise<Result<PasskeysResponse>> {
+    const entered = this.#pass(claim, Date.now())
+    if (!entered.ok)
+      return entered
+    const pass = entered.value
     return ok(this.#passkeySummary(pass.user_id))
   }
 
-  async addPasskeyOptions(input: { passToken: string | undefined, rpId: string }): Promise<Result<{ options: CreationOptionsJSON, userId: string }>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async addPasskeyOptions(input: { claim: PassClaim, rpId: string }): Promise<Result<{ options: CreationOptionsJSON, userId: string }>> {
     const now = Date.now()
     const room = this.#room()
-    const member = this.#recentlyAuthenticated(hash, now)
+    const member = this.#recentlyAuthenticated(input.claim, now)
     if (!room || !member.ok) {
       return fail(member.ok
         ? 'not_entered'
@@ -810,16 +886,13 @@ export class Room extends DurableObject<Env> {
   }
 
   async addPasskeyFinish(input: {
-    passToken: string | undefined
+    claim: PassClaim
     rp: RelyingParty
     response: RegistrationResponseJSON
     wrappedKey: WrappedKey
   }): Promise<Result<PasskeysResponse>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
     const room = this.#room()
-    const early = this.#recentlyAuthenticated(hash, Date.now())
+    const early = this.#recentlyAuthenticated(input.claim, Date.now())
     if (!room || !early.ok) {
       return fail(early.ok
         ? 'not_entered'
@@ -839,10 +912,12 @@ export class Room extends DurableObject<Env> {
 
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now()
-      const member = this.#recentlyAuthenticated(hash, now)
+      const member = this.#recentlyAuthenticated(input.claim, now)
       if (!member.ok)
         return member
       const userId = member.value.user_id
+      if (this.#addedBefore(userId, input))
+        return ok(this.#passkeySummary(userId))
       if (this.#passkeySummary(userId).count >= PASSKEY_LIMIT)
         return fail('passkey_limit')
       if (!this.#useChallenge(challenge, now))
@@ -853,16 +928,13 @@ export class Room extends DurableObject<Env> {
     })
   }
 
-  async adminState(passToken: string | undefined): Promise<Result<AdminState>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    return this.#adminTransaction(hash, () => {})
+  async adminState(claim: PassClaim): Promise<Result<AdminState>> {
+    return this.#adminTransaction(claim, () => {})
   }
 
-  async renameRoom(input: { passToken: string | undefined, name: string }): Promise<Result<AdminState>> {
+  async renameRoom(input: { claim: PassClaim, name: string }): Promise<Result<AdminState>> {
     let renamedBy: string | undefined
-    const result = await this.#asAdmin(input.passToken, (admin) => {
+    const result = await this.#asAdmin(input.claim, (admin) => {
       const changed = this.#sql.exec('UPDATE room SET name = ?1 WHERE name <> ?1 RETURNING id', input.name).toArray()
       if (changed.length > 0)
         renamedBy = admin.user_id
@@ -874,15 +946,15 @@ export class Room extends DurableObject<Env> {
     return result
   }
 
-  async setPassphrase(input: { passToken: string | undefined, passphrase: string }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, () => {
+  async setPassphrase(input: { claim: PassClaim, passphrase: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
       this.#sql.exec('UPDATE room SET passphrase = ?', input.passphrase)
       this.#sql.exec('DELETE FROM invites')
     })
   }
 
   async invite(input: {
-    passToken: string | undefined
+    claim: PassClaim
     userId: string
     name: string | undefined
     inviteId: string
@@ -890,7 +962,7 @@ export class Room extends DurableObject<Env> {
     wrappedKey: WrappedKey
   }): Promise<Result<AdminState>> {
     const verifierHash = await hashToken(input.verifier)
-    return await this.#asAdmin(input.passToken, (admin, now) => {
+    const result = await this.#asAdmin(input.claim, (admin, now) => {
       if (this.#sql.exec<{ passphrase: string | null }>('SELECT passphrase FROM room').one().passphrase === null)
         return 'passphrase_required'
       if (input.userId === admin.user_id)
@@ -906,23 +978,25 @@ export class Room extends DurableObject<Env> {
         if (input.name === undefined)
           return 'bad_request'
         this.#sql.exec(
-          `INSERT INTO users (id, admin, created_at, status, name, position)
-           VALUES (?, 0, ?, 'invited', ?, (SELECT MAX(position) + 1 FROM users))`,
+          `INSERT INTO users (id, status, admin, name, created_at, position)
+           VALUES (?, 'invited', 0, ?, ?, (SELECT MAX(position) + 1 FROM users))`,
           input.userId,
-          now,
           input.name,
+          now,
         )
       }
       else {
         this.#sql.exec('DELETE FROM passkeys WHERE user_id = ?', input.userId)
         this.#sql.exec('DELETE FROM passes WHERE user_id = ?', input.userId)
-        this.#sql.exec(`UPDATE users SET status = 'invited' WHERE id = ?`, input.userId)
+        this.#sql.exec('DELETE FROM invites WHERE issued_by = ?', input.userId)
+        this.#sql.exec(`UPDATE users SET status = 'invited', admin = 0 WHERE id = ?`, input.userId)
       }
       this.#sql.exec(
-        `INSERT INTO invites (user_id, id, verifier_hash, wrapped_key, key_version, failures, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+        `INSERT INTO invites (user_id, id, issued_by, verifier_hash, wrapped_key, key_version, failures, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET
            id = excluded.id,
+           issued_by = excluded.issued_by,
            verifier_hash = excluded.verifier_hash,
            wrapped_key = excluded.wrapped_key,
            key_version = excluded.key_version,
@@ -931,6 +1005,7 @@ export class Room extends DurableObject<Env> {
            expires_at = excluded.expires_at`,
         input.userId,
         input.inviteId,
+        admin.user_id,
         verifierHash,
         input.wrappedKey.data,
         input.wrappedKey.keyVersion,
@@ -938,30 +1013,48 @@ export class Room extends DurableObject<Env> {
         now + INVITE_LIFETIME,
       )
     })
+    if (result.ok)
+      this.#wakeForLife()
+    return result
   }
 
-  async renameMember(input: { passToken: string | undefined, userId: string, name: string }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, () => {
+  async renameMember(input: { claim: PassClaim, userId: string, name: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
       if (!this.#member(input.userId))
         return 'bad_request'
       this.#sql.exec('UPDATE users SET name = ? WHERE id = ?', input.name, input.userId)
     })
   }
 
-  async suspendMember(input: { passToken: string | undefined, userId: string }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, (admin) => {
+  async suspendMember(input: { claim: PassClaim, userId: string }): Promise<Result<AdminState>> {
+    let changed = false
+    return await this.#asAdmin(input.claim, (admin) => {
       const target = this.#member(input.userId)
-      if (!target || target.status === 'suspended')
+      if (!target)
         return 'bad_request'
       if (input.userId === admin.user_id)
         return 'forbidden'
+      changed = target.status !== 'suspended'
+      if (!changed)
+        return
       this.#suspend(input.userId)
-    }, () => ({ kind: 'suspended', target: input.userId }))
+      this.#clearProfile(input.userId)
+    }, () => changed
+      ? { kind: 'suspended', target: input.userId }
+      : undefined)
   }
 
-  async setRole(input: { passToken: string | undefined, userId: string, admin: boolean }): Promise<Result<AdminState>> {
+  async clearProfile(input: { claim: PassClaim, userId: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
+      if (!this.#member(input.userId))
+        return 'bad_request'
+      this.#clearProfile(input.userId)
+    })
+  }
+
+  async setRole(input: { claim: PassClaim, userId: string, admin: boolean }): Promise<Result<AdminState>> {
     let changed = false
-    return await this.#asAdmin(input.passToken, () => {
+    return await this.#asAdmin(input.claim, () => {
       const target = this.#member(input.userId)
       if (!target || (input.admin && target.status !== 'active'))
         return 'bad_request'
@@ -971,6 +1064,8 @@ export class Room extends DurableObject<Env> {
       this.#sql.exec('UPDATE users SET admin = ? WHERE id = ?', input.admin
         ? 1
         : 0, input.userId)
+      if (!input.admin)
+        this.#sql.exec('DELETE FROM invites WHERE issued_by = ?', input.userId)
     }, () => changed
       ? {
           kind: input.admin
@@ -981,54 +1076,46 @@ export class Room extends DurableObject<Env> {
       : undefined)
   }
 
-  async revokeInvite(input: { passToken: string | undefined, userId: string }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, () => {
+  async revokeInvite(input: { claim: PassClaim, userId: string }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
       if (!this.#member(input.userId))
         return 'bad_request'
       this.#sql.exec('DELETE FROM invites WHERE user_id = ?', input.userId)
     })
   }
 
-  async revokeMemberPass(input: { passToken: string | undefined, userId: string, passId: number }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, () => {
+  async revokeMemberPass(input: { claim: PassClaim, userId: string, passId: number }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
       if (!this.#member(input.userId))
         return 'bad_request'
       this.#sql.exec('DELETE FROM passes WHERE id = ? AND user_id = ?', input.passId, input.userId)
     })
   }
 
-  async setJoining(input: { passToken: string | undefined, paused: boolean }): Promise<Result<AdminState>> {
-    return await this.#asAdmin(input.passToken, () => {
+  async setJoining(input: { claim: PassClaim, paused: boolean }): Promise<Result<AdminState>> {
+    return await this.#asAdmin(input.claim, () => {
       this.#sql.exec('UPDATE room SET joining_paused = ?', input.paused
         ? 1
         : 0)
     })
   }
 
-  async passes(passToken: string | undefined): Promise<Result<PassesResponse>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async passes(claim: PassClaim): Promise<Result<PassesResponse>> {
+    const entered = this.#pass(claim, Date.now())
+    if (!entered.ok)
+      return entered
+    const pass = entered.value
     return ok({
       passes: this.#passesOf(pass.user_id, pass.id),
     })
   }
 
-  async revokePass(input: { passToken: string | undefined, passId: number }): Promise<Result<PassesResponse & { ended: boolean }>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async revokePass(input: { claim: PassClaim, passId: number }): Promise<Result<PassesResponse & { ended: boolean }>> {
     return this.#settled(this.ctx.storage.transactionSync(() => {
-      const pass = hash
-        ? this.#pass(hash, Date.now())
-        : undefined
-      if (!pass)
-        return fail('not_entered')
+      const entered = this.#pass(input.claim, Date.now())
+      if (!entered.ok)
+        return entered
+      const pass = entered.value
       this.#sql.exec('DELETE FROM passes WHERE id = ? AND user_id = ?', input.passId, pass.user_id)
       return ok({
         passes: this.#passesOf(pass.user_id, pass.id),
@@ -1037,23 +1124,19 @@ export class Room extends DurableObject<Env> {
     }))
   }
 
-  async deleteMessages(input: { passToken: string | undefined, ids: string[] }): Promise<Result<null>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async deleteMessages(input: { claim: PassClaim, ids: string[] }): Promise<Result<null>> {
     const result = this.ctx.storage.transactionSync((): Result<ChatMessage[]> => {
       const now = Date.now()
-      const pass = hash
-        ? this.#pass(hash, now)
-        : undefined
-      if (!pass)
-        return fail('not_entered')
+      const entered = this.#writer(input.claim, now)
+      if (!entered.ok)
+        return entered
+      const pass = entered.value
       const found = input.ids.map(id => findMessage(this.#sql, id)).filter(message => message !== undefined)
       if (found.length !== input.ids.length || !found.every(message => isContent(message.kind)))
         return fail('bad_request')
       const present = found.filter(message => !message.deleted)
       if (present.some(message => message.sender !== pass.user_id)) {
-        const admin = this.#admin(hash, now)
+        const admin = this.#admin(input.claim, now)
         if (!admin.ok)
           return admin
       }
@@ -1068,24 +1151,20 @@ export class Room extends DurableObject<Env> {
     return ok(null)
   }
 
-  async addImage(input: SealedImage & { passToken: string | undefined }): Promise<Result<null>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async addImage(input: SealedImage & { claim: PassClaim }): Promise<Result<null>> {
     const result = this.ctx.storage.transactionSync((): Result<ChatMessage | null> => {
       const now = Date.now()
-      const pass = hash
-        ? this.#pass(hash, now)
-        : undefined
-      if (!pass)
-        return fail('not_entered')
+      const entered = this.#writer(input.claim, now)
+      if (!entered.ok)
+        return entered
+      const pass = entered.value
       const existing = findMessage(this.#sql, input.id)
       if (existing) {
         return existing.kind === 'image' && existing.sender === pass.user_id && storedBody(this.#sql, input.id) === input.body
           ? ok(null)
           : fail('duplicate')
       }
-      if (!fitsImage(this.#sql, input.body.length + input.thumbnail.byteLength + input.image.byteLength, now))
+      if (!fitsImage(this.#sql, MESSAGE_OVERHEAD + input.body.length + input.thumbnail.byteLength + input.image.byteLength, now))
         return fail('storage_full')
       return ok(insertImage(this.#sql, { ...input, sender: pass.user_id, now }))
     })
@@ -1093,65 +1172,47 @@ export class Room extends DurableObject<Env> {
       return result
     if (result.value) {
       this.#broadcast({ t: 'message', message: result.value })
-      this.#announce(result.value)
+      this.#announce(result.value, input.preview)
     }
     return ok(null)
   }
 
-  async images(input: { passToken: string | undefined, before: number | undefined }): Promise<Result<ImagesResponse>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    return pass
+  async images(input: { claim: PassClaim, before: number | undefined }): Promise<Result<ImagesResponse>> {
+    const entered = this.#pass(input.claim, Date.now())
+    return entered.ok
       ? ok(imagesBefore(this.#sql, input.before))
-      : fail('not_entered')
+      : entered
   }
 
-  async image(input: { passToken: string | undefined, id: string, part: ImagePart }): Promise<Result<ArrayBuffer>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async image(input: { claim: PassClaim, id: string, part: ImagePart }): Promise<Result<ArrayBuffer>> {
+    const entered = this.#pass(input.claim, Date.now())
+    if (!entered.ok)
+      return entered
     const data = readImage(this.#sql, input.id, input.part)
     return data
       ? ok(data)
       : fail('not_found')
   }
 
-  async profile(passToken: string | undefined): Promise<Result<ProfileResponse>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
-    const row = this.#sql.exec<{ name: string | null, display_name: string | null, icon: string | null }>(
+  async profile(claim: PassClaim): Promise<Result<ProfileResponse>> {
+    const entered = this.#pass(claim, Date.now())
+    if (!entered.ok)
+      return entered
+    const pass = entered.value
+    const row = this.#sql.exec<{ name: string, display_name: string | null, icon: string | null }>(
       'SELECT name, display_name, icon FROM users WHERE id = ?',
       pass.user_id,
     ).one()
     return ok({ name: row.name, displayName: row.display_name, icon: row.icon })
   }
 
-  async setProfile(input: { passToken: string | undefined, profile: ProfileRequest }): Promise<Result<null>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async setProfile(input: { claim: PassClaim, profile: ProfileRequest }): Promise<Result<null>> {
     const { displayName, icon } = input.profile
     const result = this.ctx.storage.transactionSync((): Result<null> => {
-      const pass = hash
-        ? this.#pass(hash, Date.now())
-        : undefined
-      if (!pass)
-        return fail('not_entered')
+      const entered = this.#writer(input.claim, Date.now(), costOf(icon?.length ?? 0))
+      if (!entered.ok)
+        return entered
+      const pass = entered.value
       if (displayName !== undefined)
         this.#sql.exec('UPDATE users SET display_name = ? WHERE id = ?', displayName, pass.user_id)
       if (icon !== undefined)
@@ -1167,15 +1228,10 @@ export class Room extends DurableObject<Env> {
     return result
   }
 
-  async icon(input: { passToken: string | undefined, userId: string }): Promise<Result<IconResponse>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async icon(input: { claim: PassClaim, userId: string }): Promise<Result<IconResponse>> {
+    const entered = this.#pass(input.claim, Date.now())
+    if (!entered.ok)
+      return entered
     const row = this.#sql.exec<{ icon: string | null, icon_version: number }>(
       'SELECT icon, icon_version FROM users WHERE id = ?',
       input.userId,
@@ -1185,29 +1241,20 @@ export class Room extends DurableObject<Env> {
       : fail('not_found')
   }
 
-  async pushKey(passToken: string | undefined): Promise<Result<PushKeyResponse>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async pushKey(claim: PassClaim): Promise<Result<PushKeyResponse>> {
+    const entered = this.#pass(claim, Date.now())
+    if (!entered.ok)
+      return entered
     const { publicKey } = readVapidKeys(this.#sql) ?? keepVapidKeys(this.#sql, await newVapidKeys())
     return ok({ publicKey })
   }
 
-  async savePush(input: { passToken: string | undefined, origin: string, subscription: SavePushRequest }): Promise<Result<null>> {
-    const hash = input.passToken
-      ? await hashToken(input.passToken)
-      : undefined
+  async savePush(input: { claim: PassClaim, origin: string, subscription: SavePushRequest }): Promise<Result<null>> {
     const result = this.ctx.storage.transactionSync((): Result<number> => {
-      const pass = hash
-        ? this.#pass(hash, Date.now())
-        : undefined
-      if (!pass)
-        return fail('not_entered')
+      const entered = this.#writer(input.claim, Date.now())
+      if (!entered.ok)
+        return entered
+      const pass = entered.value
       if (!readVapidKeys(this.#sql))
         return fail('bad_request')
       return saveSubscription(this.#sql, pass.id, input.origin, input.subscription)
@@ -1221,25 +1268,18 @@ export class Room extends DurableObject<Env> {
     return ok(null)
   }
 
-  async removePush(passToken: string | undefined): Promise<Result<null>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const pass = hash
-      ? this.#pass(hash, Date.now())
-      : undefined
-    if (!pass)
-      return fail('not_entered')
+  async removePush(claim: PassClaim): Promise<Result<null>> {
+    const entered = this.#pass(claim, Date.now())
+    if (!entered.ok)
+      return entered
+    const pass = entered.value
     removeSubscription(this.#sql, pass.id)
     return ok(null)
   }
 
-  async leave(passToken: string | undefined): Promise<Result<null>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
+  async leave(claim: PassClaim): Promise<Result<null>> {
     const result = this.#settled(this.ctx.storage.transactionSync((): Result<string> => {
-      const member = this.#recentlyAuthenticated(hash, Date.now())
+      const member = this.#recentlyAuthenticated(claim, Date.now())
       if (!member.ok)
         return member
       if (member.value.admin === 1 && this.#activeAdmins() <= 1)
@@ -1293,10 +1333,14 @@ export class Room extends DurableObject<Env> {
     wrappedKey: WrappedKey
     device: string
   }): Promise<Result<Entered>> {
-    const verifierHash = await hashToken(input.verifier)
     const room = this.#room()
     if (!room)
       return fail('invite_unavailable')
+    const verifierHash = await hashToken(input.verifier)
+    const { passToken, passHash } = await this.#passFor(room, registration(input.verifier, input))
+    const before = this.#enteredBefore(passHash)
+    if (before)
+      return ok({ session: before, passToken })
     const early = this.#checkInvite(input.inviteId, verifierHash, Date.now())
     if (!early.ok)
       return early
@@ -1311,37 +1355,42 @@ export class Room extends DurableObject<Env> {
     catch {
       return fail('verification_failed')
     }
-    const passToken = randomToken()
-    const passHash = await hashToken(passToken)
 
+    let joined: SystemKind | undefined
     return this.#settled(this.ctx.storage.transactionSync(() => {
       const now = Date.now()
+      const meanwhile = this.#enteredBefore(passHash)
+      if (meanwhile)
+        return ok({ session: meanwhile, passToken })
       const invite = this.#checkInvite(input.inviteId, verifierHash, now)
       if (!invite.ok)
         return invite
       const userId = invite.value.user_id
-      const user = this.#sql.exec<{ admin: number }>(`SELECT admin FROM users WHERE id = ? AND status = 'invited'`, userId).toArray()[0]
+      const user = this.#sql.exec<{ joined_at: number | null }>(`SELECT joined_at FROM users WHERE id = ? AND status = 'invited'`, userId).toArray()[0]
       if (!user)
         return fail('invite_unavailable')
       if (!this.#useChallenge(challenge, now))
         return fail('challenge_expired')
       if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
         return fail('verification_failed')
-      this.#sql.exec(`UPDATE users SET status = 'active' WHERE id = ?`, userId)
+      joined = user.joined_at === null
+        ? 'joined'
+        : 'returned'
+      this.#sql.exec(`UPDATE users SET status = 'active', joined_at = COALESCE(joined_at, ?) WHERE id = ?`, now, userId)
       this.#sql.exec('DELETE FROM invites WHERE user_id = ?', userId)
       this.#issuePass(passHash, userId, input.device, now)
       return ok({
-        session: this.#sessionOf(room, userId, user.admin === 1),
+        session: this.#sessionOf(room, userId, false),
         passToken,
       })
-    }), entered => ({ kind: 'joined', target: entered.session.userId }))
+    }), entered => joined && {
+      kind: joined,
+      target: entered.session.userId,
+    })
   }
 
-  async deleteRoom(passToken: string | undefined): Promise<Result<null>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    const admin = this.#admin(hash, Date.now())
+  async deleteRoom(claim: PassClaim): Promise<Result<null>> {
+    const admin = this.#admin(claim, Date.now())
     if (!admin.ok)
       return admin
     await this.#erase()
@@ -1350,6 +1399,11 @@ export class Room extends DurableObject<Env> {
 
   async erase(): Promise<void> {
     await this.#erase()
+  }
+
+  async wake(): Promise<boolean> {
+    this.#wakeForLife()
+    return this.#created
   }
 
   async moved(alias: string | null): Promise<void> {
@@ -1413,65 +1467,97 @@ export class Room extends DurableObject<Env> {
       : undefined
   }
 
+  async #passFor(room: RoomRow, proof: string[]): Promise<{ passToken: string, passHash: string }> {
+    const passToken = await passTokenFor(room.challenge_key, proof)
+    return { passToken, passHash: await hashToken(passToken) }
+  }
+
+  #enteredBefore(passHash: string): RoomSession | undefined {
+    const now = Date.now()
+    const room = this.#room()
+    const pass = this.#pass({ hash: passHash, member: undefined }, now)
+    return room && pass.ok && now - pass.value.created_at < REPEAT_LIFETIME
+      ? this.#sessionOf(room, pass.value.user_id, pass.value.admin === 1)
+      : undefined
+  }
+
+  #verifiedBefore(passHash: string, credentialId: string): { session: RoomSession, wrappedKey: WrappedKey } | undefined {
+    const session = this.#enteredBefore(passHash)
+    const passkey = this.#passkey(credentialId)
+    return session && passkey && {
+      session,
+      wrappedKey: { keyVersion: passkey.key_version, data: passkey.wrapped_key },
+    }
+  }
+
+  #addedBefore(userId: string, { response, wrappedKey }: Registration): boolean {
+    return this.#sql.exec(
+      'SELECT 1 FROM passkeys WHERE id = ? AND user_id = ? AND wrapped_key = ? AND key_version = ? AND created_at > ?',
+      response.id,
+      userId,
+      wrappedKey.data,
+      wrappedKey.keyVersion,
+      Date.now() - REPEAT_LIFETIME,
+    ).toArray().length > 0
+  }
+
   #sessionOf(room: RoomRow, userId: string, admin: boolean): RoomSession {
     return { userId, admin, roomName: room.name }
   }
 
-  #pass(tokenHash: string, now: number): PassRow | undefined {
-    if (!this.#created)
-      return undefined
-    const pass = this.#sql.exec<PassRow>(
-      `SELECT passes.id, passes.user_id, passes.created_at, passes.last_used_at, users.admin
-       FROM passes JOIN users ON users.id = passes.user_id
-       WHERE passes.token_hash = ? AND users.status = 'active'`,
-      tokenHash,
-    ).toArray()[0]
+  #writer(claim: PassClaim, now: number, cost = 1): Result<PassRow> {
+    const pass = this.#pass(claim, now)
+    return pass.ok && !this.#budget.spend(pass.value.user_id, cost, now)
+      ? fail('slow_down')
+      : pass
+  }
+
+  #pass(claim: PassClaim, now: number): Result<PassRow> {
+    const pass = this.#created
+      ? this.#sql.exec<PassRow>(
+        `SELECT passes.id, passes.user_id, passes.created_at, passes.last_used_at, users.admin
+         FROM passes JOIN users ON users.id = passes.user_id JOIN room
+         WHERE passes.token_hash = ? AND users.status = 'active' AND room.closed_at IS NULL`,
+        claim.hash,
+      ).toArray()[0]
+      : undefined
     if (!pass)
-      return undefined
+      return fail('not_entered')
     if (now - pass.last_used_at >= PASS_IDLE_LIFETIME) {
       this.#sql.exec('DELETE FROM passes WHERE id = ?', pass.id)
-      return undefined
+      return fail('not_entered')
     }
-    return pass
-  }
-
-  #recentlyAuthenticated(tokenHash: string | undefined, now: number): Result<PassRow> {
-    const pass = tokenHash
-      ? this.#pass(tokenHash, now)
-      : undefined
-    if (!pass)
-      return fail('not_entered')
-    return now - pass.created_at < RECENT_AUTH_LIFETIME
+    return claim.member === undefined || claim.member === pass.user_id
       ? ok(pass)
-      : fail('auth_required')
+      : fail('moved')
   }
 
-  #admin(tokenHash: string | undefined, now: number): Result<PassRow> {
-    const pass = tokenHash
-      ? this.#pass(tokenHash, now)
-      : undefined
-    if (!pass)
-      return fail('not_entered')
-    if (pass.admin !== 1)
+  #recentlyAuthenticated(claim: PassClaim, now: number): Result<PassRow> {
+    const pass = this.#pass(claim, now)
+    return pass.ok && now - pass.value.created_at >= RECENT_AUTH_LIFETIME
+      ? fail('auth_required')
+      : pass
+  }
+
+  #admin(claim: PassClaim, now: number): Result<PassRow> {
+    const pass = this.#pass(claim, now)
+    if (pass.ok && pass.value.admin !== 1)
       return fail('forbidden')
-    return now - pass.created_at < RECENT_AUTH_LIFETIME
-      ? ok(pass)
-      : fail('auth_required')
+    return this.#recentlyAuthenticated(claim, now)
   }
 
-  async #asAdmin(passToken: string | undefined, action: (admin: PassRow, now: number) => RoomError | void, notice?: () => Notice | undefined): Promise<Result<AdminState>> {
-    const hash = passToken
-      ? await hashToken(passToken)
-      : undefined
-    return this.#settled(this.#adminTransaction(hash, action), notice)
+  async #asAdmin(claim: PassClaim, action: (admin: PassRow, now: number) => RoomError | void, notice?: () => Notice | undefined): Promise<Result<AdminState>> {
+    return this.#settled(this.#adminTransaction(claim, action), notice)
   }
 
-  #adminTransaction(hash: string | undefined, action: (admin: PassRow, now: number) => RoomError | void): Result<AdminState> {
+  #adminTransaction(claim: PassClaim, action: (admin: PassRow, now: number) => RoomError | void): Result<AdminState> {
     return this.ctx.storage.transactionSync(() => {
       const now = Date.now()
-      const admin = this.#admin(hash, now)
+      const admin = this.#admin(claim, now)
       if (!admin.ok)
         return admin
+      if (!this.#budget.spend(admin.value.user_id, 1, now))
+        return fail('slow_down')
       const error = action(admin.value, now)
       return error
         ? fail(error)
@@ -1487,10 +1573,14 @@ export class Room extends DurableObject<Env> {
     return this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM users WHERE admin = 1 AND status = 'active'`).one().n
   }
 
+  #clearProfile(userId: string): void {
+    this.#sql.exec('UPDATE users SET display_name = NULL, icon = NULL WHERE id = ?', userId)
+  }
+
   #suspend(userId: string): void {
     this.#sql.exec('DELETE FROM passkeys WHERE user_id = ?', userId)
     this.#sql.exec('DELETE FROM passes WHERE user_id = ?', userId)
-    this.#sql.exec('DELETE FROM invites WHERE user_id = ?', userId)
+    this.#sql.exec('DELETE FROM invites WHERE user_id = ?1 OR issued_by = ?1', userId)
     this.#sql.exec(`UPDATE users SET status = 'suspended', admin = 0 WHERE id = ?`, userId)
   }
 
@@ -1516,19 +1606,23 @@ export class Room extends DurableObject<Env> {
     const { name, passphrase } = this.#sql.exec<{ name: string, passphrase: string | null }>('SELECT name, passphrase FROM room').one()
     const members = this.#sql.exec<{
       id: string
-      name: string | null
+      name: string
+      display_name: string | null
+      has_icon: number
       admin: number
       status: MemberStatus
       expires_at: number | null
       failures: number | null
     }>(
-      `SELECT users.id, users.name, users.admin, users.status, invites.expires_at, invites.failures
+      `SELECT users.id, users.name, users.display_name, users.icon IS NOT NULL AS has_icon, users.admin, users.status, invites.expires_at, invites.failures
        FROM users LEFT JOIN invites ON invites.user_id = users.id AND invites.expires_at > ?
        ORDER BY users.position`,
       now,
     ).toArray().map((row): AdminMember => ({
       userId: row.id,
       name: row.name,
+      displayName: row.display_name,
+      icon: row.has_icon === 1,
       admin: row.admin === 1,
       status: row.status,
       invite: row.expires_at === null

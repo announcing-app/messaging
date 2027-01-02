@@ -17,9 +17,11 @@ import type {
 import type { CreatedPasskey } from './passkey.ts'
 import { decodeUserHandle, encodeUserHandle } from '../../shared/handle.ts'
 import { createMasterKey, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../crypto/master.ts'
-import { errorCode, get, post } from './api.ts'
+import { sealText } from '../crypto/sealed.ts'
+import { errorCode, get, post, postUntilAnswered } from './api.ts'
+import { BASE_DOMAIN } from './domain.ts'
 import { clearMasterKey, saveMasterKey } from './keystore.ts'
-import { createPasskey, localRequest, usePasskey } from './passkey.ts'
+import { localRequest, once, usePasskey } from './passkey.ts'
 
 const FRESHNESS_MARGIN = 60 * 1000
 
@@ -28,28 +30,21 @@ export interface Prepared<T> {
   staleAt: number
 }
 
-export function prepared<T extends { expiresIn: number }>(value: T): Prepared<T> {
-  return { value, staleAt: Date.now() + value.expiresIn - FRESHNESS_MARGIN }
-}
-
 export function isFresh<T>(item: Prepared<T> | undefined): item is Prepared<T> {
   return item !== undefined && Date.now() < item.staleAt
 }
 
-export async function prepareSetup(setupToken: string): Promise<Prepared<SetupOptionsResponse>> {
-  return prepared(await post<SetupOptionsResponse>('/api/room/setup/options', { setupToken }))
+export async function prepareSetup(setupToken: string): Promise<SetupOptionsResponse> {
+  return await post<SetupOptionsResponse>('/api/room/setup/options', { setupToken })
 }
 
 export async function prepareEntry(): Promise<Prepared<AuthOptionsResponse>> {
-  return prepared(await post<AuthOptionsResponse>('/api/room/auth/options'))
+  const value = await post<AuthOptionsResponse>('/api/room/auth/options')
+  return { value, staleAt: Date.now() + value.expiresIn - FRESHNESS_MARGIN }
 }
 
-export async function createCreatorPasskey(setup: SetupOptionsResponse): Promise<CreatedPasskey> {
-  return await createPasskey(setup.options)
-}
-
-export async function readKeyMaterial(rpId: string, created: CreatedPasskey): Promise<ArrayBuffer | undefined> {
-  const used = await usePasskey(localRequest(rpId, [
+export async function readKeyMaterial(created: CreatedPasskey): Promise<ArrayBuffer | undefined> {
+  const used = await usePasskey(localRequest([
     {
       type: 'public-key',
       id: created.credential.id,
@@ -71,13 +66,13 @@ function signals(): PasskeySignals {
     : {}
 }
 
-export function discardCredential(rpId: string, credentialId: string): void {
-  signals().signalUnknownCredential?.({ rpId, credentialId }).catch(() => {})
+function discardCredential(credentialId: string): void {
+  signals().signalUnknownCredential?.({ rpId: BASE_DOMAIN, credentialId }).catch(() => {})
 }
 
 function inThisRoom(roomId: string, userId: string) {
   return {
-    rpId: location.hostname.split('.').slice(1).join('.'),
+    rpId: BASE_DOMAIN,
     userId: encodeUserHandle({ roomId, userId }),
   }
 }
@@ -97,8 +92,8 @@ export function renamePasskeys(roomId: string, userId: string, roomName: string)
   }).catch(() => {})
 }
 
-export function discardPasskey(rpId: string, created: CreatedPasskey): void {
-  discardCredential(rpId, created.credential.id)
+export function discardPasskey(created: CreatedPasskey): void {
+  discardCredential(created.credential.id)
 }
 
 export async function finishSetup(input: {
@@ -107,15 +102,23 @@ export async function finishSetup(input: {
   setup: SetupOptionsResponse
   created: CreatedPasskey
   keyMaterial: ArrayBuffer
+  name: string
 }): Promise<RoomSession> {
-  const { key, wrapped } = await createMasterKey(input.keyMaterial, { roomId: input.roomId, userId: input.setup.userId })
+  const { roomId, setup: { userId } } = input
+  const { key, wrapped } = await once(input.keyMaterial, prf => createMasterKey(prf, { roomId, userId }))
   const body: SetupFinishRequest = {
     setupToken: input.setupToken,
     credential: input.created.credential,
     wrappedKey: wrapped,
+    name: await sealText(key, { purpose: 'username', roomId, id: userId }, input.name),
   }
-  const { session } = await post<SetupFinishResponse>('/api/room/setup/finish', body)
-  await saveMasterKey({ key, keyVersion: wrapped.keyVersion })
+  const { session } = await postUntilAnswered<SetupFinishResponse>('/api/room/setup/finish', body)
+  await saveMasterKey({
+    key,
+    keyVersion: wrapped.keyVersion,
+    roomId,
+    userId,
+  })
   return session
 }
 
@@ -137,11 +140,11 @@ async function authenticate(roomId: string, entry: AuthOptionsResponse): Promise
   const body: AuthFinishRequest = { credential: used.credential }
   let finished: AuthFinishResponse
   try {
-    finished = await post<AuthFinishResponse>('/api/room/auth/finish', body)
+    finished = await postUntilAnswered<AuthFinishResponse>('/api/room/auth/finish', body)
   }
   catch (error) {
     if (errorCode(error) === 'unknown_credential')
-      discardCredential(entry.options.rpId, used.credential.id)
+      discardCredential(used.credential.id)
     throw error
   }
   const { session, wrappedKey } = finished
@@ -161,8 +164,13 @@ export async function enterRoom(roomId: string, entry: AuthOptionsResponse): Pro
   if (!prf)
     return { kind: 'locked', session }
   try {
-    const key = await unwrapMasterKey(wrappedKey, prf, { roomId, userId: session.userId })
-    await saveMasterKey({ key, keyVersion: wrappedKey.keyVersion })
+    const key = await once(prf, prf => unwrapMasterKey(wrappedKey, prf, { roomId, userId: session.userId }))
+    await saveMasterKey({
+      key,
+      keyVersion: wrappedKey.keyVersion,
+      roomId,
+      userId: session.userId,
+    })
   }
   catch {
     return { kind: 'locked', session }
@@ -183,9 +191,28 @@ export async function revokeOwnPass(passId: number): Promise<PassesResponse> {
   return await post<PassesResponse>('/api/room/passes/revoke', body)
 }
 
-export async function leaveRoom(): Promise<void> {
-  await post('/api/room/leave')
+async function out(end: () => Promise<unknown>): Promise<void> {
+  try {
+    await end()
+  }
+  catch (error) {
+    if (errorCode(error) !== 'not_entered')
+      throw error
+  }
   await clearMasterKey()
+}
+
+export async function signOutHere(): Promise<void> {
+  await out(async () => {
+    const { passes } = await fetchPasses()
+    const current = passes.find(pass => pass.current)
+    if (current)
+      await revokeOwnPass(current.id)
+  })
+}
+
+export async function leaveRoom(): Promise<void> {
+  await out(() => post('/api/room/leave'))
 }
 
 export async function deleteRoom(): Promise<void> {
@@ -201,7 +228,7 @@ export async function readMasterKey(roomId: string, entry: AuthOptionsResponse):
   if (result.kind !== 'verified' || !result.prf)
     return undefined
   try {
-    return await unwrapMasterKeyBytes(result.wrappedKey, result.prf, { roomId, userId: result.session.userId })
+    return await once(result.prf, prf => unwrapMasterKeyBytes(result.wrappedKey, prf, { roomId, userId: result.session.userId }))
   }
   catch {
     return undefined
@@ -214,36 +241,41 @@ export async function prepareAddition(): Promise<AddPasskeyOptionsResponse> {
 
 export async function finishAddition(input: {
   roomId: string
-  addition: AddPasskeyOptionsResponse
+  userId: string
   created: CreatedPasskey
   keyMaterial: ArrayBuffer
   masterKey: Uint8Array<ArrayBuffer>
 }): Promise<PasskeysResponse> {
-  const body: AddPasskeyFinishRequest = {
-    credential: input.created.credential,
-    wrappedKey: await wrapMasterKey(input.masterKey, input.keyMaterial, { roomId: input.roomId, userId: input.addition.userId }),
+  let wrappedKey: WrappedKey
+  try {
+    wrappedKey = await once(input.keyMaterial, prf => wrapMasterKey(input.masterKey, prf, { roomId: input.roomId, userId: input.userId }))
   }
-  return await post<PasskeysResponse>('/api/room/passkeys/finish', body)
+  catch (error) {
+    discardPasskey(input.created)
+    throw error
+  }
+  const body: AddPasskeyFinishRequest = { credential: input.created.credential, wrappedKey }
+  return await postUntilAnswered<PasskeysResponse>('/api/room/passkeys/finish', body)
 }
 
 export type FoundRoom =
-  | { kind: 'found', origin: string }
+  | { kind: 'found', label: string }
   | { kind: 'deleted' }
   | { kind: 'unknown' }
 
-export async function findRoom(baseDomain: string): Promise<FoundRoom> {
-  const used = await usePasskey(localRequest(baseDomain), { prf: false })
+export async function findRoom(): Promise<FoundRoom> {
+  const used = await usePasskey(localRequest(), { prf: false })
   const handle = used.userHandle && decodeUserHandle(used.userHandle)
   if (!handle)
     return { kind: 'unknown' }
   try {
-    const { origin } = await get<RoomAddressResponse>(`/api/rooms/${handle.roomId}`)
-    return { kind: 'found', origin }
+    const { label } = await get<RoomAddressResponse>(`/api/rooms/${handle.roomId}`)
+    return { kind: 'found', label }
   }
   catch (error) {
     if (errorCode(error) !== 'room_not_found')
       throw error
-    discardCredential(baseDomain, used.credential.id)
+    discardCredential(used.credential.id)
     return { kind: 'deleted' }
   }
 }

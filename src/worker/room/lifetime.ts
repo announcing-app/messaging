@@ -7,7 +7,7 @@ export type LifeStep =
   | { act: 'notify', at: number, notice: DeletionNotice }
 
 function hasJoined(sql: SqlStorage): boolean {
-  return sql.exec(`SELECT 1 FROM messages WHERE kind = 'joined' LIMIT 1`).toArray().length > 0
+  return sql.exec('SELECT 1 FROM users WHERE joined_at IS NOT NULL LIMIT 2').toArray().length > 1
 }
 
 export function lastWritten(sql: SqlStorage): { seq: number, at: number } | undefined {

@@ -72,6 +72,7 @@ test.describe('a room with an address of its own', () => {
     await operator('address', room.id, first.label)
     await owner.page.getByTestId('create-passkey').click()
     await expect(owner.page).toHaveURL(new RegExp(`^${first.url}/#setup=`))
+    await owner.page.getByTestId('own-name').fill('Owner')
     await owner.page.getByTestId('create-passkey').click()
     await expect(owner.page.getByTestId('home')).toBeVisible()
 

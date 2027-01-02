@@ -1,5 +1,6 @@
 import type { ApiErrorBody, IconResponse, ProfileResponse } from '../../src/shared/api.ts'
 import { describe, expect, it } from 'vitest'
+import { newUserId } from '../../src/shared/handle.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -174,17 +175,60 @@ describe('a profile', () => {
       status: 401,
       body: { error: 'not_entered' },
     })
+  })
+
+  it('stays with what a member wrote when they leave, and is taken away when an admin suspends them', async () => {
+    const { owner, member, roomId, save, icon } = await room()
+    const other = await addMember(owner, roomId)
+    for (const { browser } of [member, other])
+      expect((await save(browser, { displayName: NAME, icon: ICON })).status).toBe(200)
+    expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(200)
+    expect((await other.browser.post(`${roomOrigin(roomId)}/api/room/leave`)).status).toBe(200)
+
     expect(await icon(owner, member.userId)).toMatchObject({
+      status: 404,
+      body: { error: 'not_found' },
+    })
+    expect(await icon(owner, other.userId)).toMatchObject({
       status: 200,
       body: { version: 1, icon: ICON },
     })
+    expect((await adminState(owner, roomId)).body.members).toMatchObject([
+      { displayName: null, icon: false },
+      { displayName: null, icon: false },
+      { displayName: NAME, icon: true },
+    ])
     const socket = await connect(owner, roomId)
-    expect((await socket.expect('hello')).members[1]).toMatchObject({
-      userId: member.userId,
-      displayName: NAME,
-      icon: 1,
-      status: 'suspended',
+    const { members } = await socket.expect('hello')
+    expect(members).toMatchObject([
+      {},
+      {
+        userId: member.userId,
+        displayName: null,
+        icon: null,
+        status: 'suspended',
+      },
+      {
+        userId: other.userId,
+        displayName: NAME,
+        icon: 1,
+        status: 'suspended',
+      },
+    ])
+    expect(await admin(owner, roomId, 'members/clear', { userId: other.userId })).toMatchObject({
+      status: 200,
+      body: {
+        members: [
+          {},
+          {},
+          { displayName: null, icon: false },
+        ],
+      },
     })
+    expect((await socket.expect('members')).members[2]).toMatchObject({ displayName: null, icon: null })
     socket.close()
+    expect((await admin(owner, roomId, 'members/clear', {
+      userId: newUserId(),
+    })).status).toBe(400)
   })
 })

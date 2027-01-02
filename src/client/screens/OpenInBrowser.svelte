@@ -60,8 +60,8 @@
     min-height: 3rem;
     padding: 0.75rem 1rem;
     border-radius: var(--radius);
-    background: var(--color-accent);
-    color: var(--color-on-accent);
+    background: var(--color-fill);
+    color: var(--color-on-fill);
     font-weight: 600;
     text-align: center;
     text-decoration: none;

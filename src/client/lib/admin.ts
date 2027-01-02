@@ -12,16 +12,17 @@ import type {
 } from '../../shared/api.ts'
 import type { StorageUse } from '../../shared/images.ts'
 import type { PlannedDeletion } from '../../shared/lifetime.ts'
-import type { TextContext } from '../crypto/sealed.ts'
 import { newUserId } from '../../shared/handle.ts'
 import { deriveInviteAccess, inviteIdOf, newInviteSecret, wrapMasterKeyForInvite } from '../crypto/invite.ts'
 import { sealText, unsealText } from '../crypto/sealed.ts'
 import { get, post } from './api.ts'
 import { inviteUrl } from './invites.ts'
 import { loadMasterKey } from './keystore.ts'
+import { openNames } from './names.ts'
 
-export interface Member extends Omit<AdminMember, 'name'> {
+export interface Member extends Omit<AdminMember, 'name' | 'displayName'> {
   name: string | undefined
+  displayName: string | undefined
 }
 
 export interface AdminView {
@@ -35,18 +36,18 @@ export interface AdminView {
   deletion: PlannedDeletion | null
 }
 
-async function roomKey(): Promise<CryptoKey> {
-  const stored = await loadMasterKey()
-  if (!stored)
+async function roomKey(roomId: string): Promise<CryptoKey> {
+  const key = await loadMasterKey(roomId)
+  if (!key)
     throw new Error('The room key is not on this device')
-  return stored.key
+  return key
 }
 
-async function reveal(key: CryptoKey, context: TextContext, sealed: string | null): Promise<string | undefined> {
+async function openPassphrase(key: CryptoKey, roomId: string, sealed: string | null): Promise<string | undefined> {
   if (sealed === null)
     return undefined
   try {
-    return await unsealText(key, context, sealed)
+    return await unsealText(key, { purpose: 'passphrase', roomId, id: roomId }, sealed)
   }
   catch {
     return undefined
@@ -54,16 +55,16 @@ async function reveal(key: CryptoKey, context: TextContext, sealed: string | nul
 }
 
 async function view(roomId: string, state: AdminState): Promise<AdminView> {
-  const key = await roomKey()
+  const key = await roomKey(roomId)
   return {
     userId: state.userId,
     roomName: state.roomName,
-    passphrase: await reveal(key, { purpose: 'passphrase', roomId, id: roomId }, state.passphrase),
+    passphrase: await openPassphrase(key, roomId, state.passphrase),
     joiningPaused: state.joiningPaused,
-    members: await Promise.all(state.members.map(async member => ({
-      ...member,
-      name: await reveal(key, { purpose: 'username', roomId, id: member.userId }, member.name),
-    }))),
+    members: await Promise.all(state.members.map(async (member) => {
+      const { username, displayName } = await openNames(key, roomId, member)
+      return { ...member, name: username, displayName }
+    })),
     memberLimit: state.memberLimit,
     storage: state.storage,
     deletion: state.deletion,
@@ -81,7 +82,7 @@ export async function renameRoom(roomId: string, name: string): Promise<AdminVie
 
 export async function savePassphrase(roomId: string, passphrase: string): Promise<AdminView> {
   const body: SetPassphraseRequest = {
-    passphrase: await sealText(await roomKey(), { purpose: 'passphrase', roomId, id: roomId }, passphrase),
+    passphrase: await sealText(await roomKey(roomId), { purpose: 'passphrase', roomId, id: roomId }, passphrase),
   }
   return await view(roomId, await post<AdminState>('/api/room/admin/passphrase', body))
 }
@@ -89,9 +90,14 @@ export async function savePassphrase(roomId: string, passphrase: string): Promis
 export async function renameMember(roomId: string, userId: string, name: string): Promise<AdminView> {
   const body: RenameMemberRequest = {
     userId,
-    name: await sealText(await roomKey(), { purpose: 'username', roomId, id: userId }, name),
+    name: await sealText(await roomKey(roomId), { purpose: 'username', roomId, id: userId }, name),
   }
   return await view(roomId, await post<AdminState>('/api/room/admin/members/rename', body))
+}
+
+export async function clearProfile(roomId: string, userId: string): Promise<AdminView> {
+  const body: MemberRequest = { userId }
+  return await view(roomId, await post<AdminState>('/api/room/admin/members/clear', body))
 }
 
 export async function suspendMember(roomId: string, userId: string): Promise<AdminView> {
@@ -134,7 +140,7 @@ export async function createInvite(input: {
   const body: CreateInviteRequest = {
     userId,
     name: 'name' in input.member
-      ? await sealText(await roomKey(), { purpose: 'username', roomId, id: userId }, input.member.name)
+      ? await sealText(await roomKey(roomId), { purpose: 'username', roomId, id: userId }, input.member.name)
       : undefined,
     inviteId: await inviteIdOf(secret),
     verifier: access.verifier,

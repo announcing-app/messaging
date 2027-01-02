@@ -16,9 +16,11 @@ import type {
 import type { ServerFrame } from '../../../src/shared/chat.ts'
 import type { OperatorCommand, OperatorResult } from '../../../src/shared/operator.ts'
 import type { SoftAuthenticator } from '../../support/authenticator/core/index.ts'
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { randomToken } from '../../../src/shared/base64url.ts'
 import { newUserId } from '../../../src/shared/handle.ts'
+import worker from '../../../src/worker/index.ts'
 import { hashToken } from '../../../src/worker/tokens.ts'
 import { SoftAuthenticator as Authenticator } from '../../support/authenticator/core/index.ts'
 
@@ -28,6 +30,8 @@ export const WRAPPED_KEY: WrappedKey = {
   keyVersion: 1,
   data: 'k'.repeat(80),
 }
+export const SEALED_NAME = 's'.repeat(254)
+export const NO_LINKS = { terms: null, privacy: null }
 
 export function roomOrigin(roomId: string): string {
   return `http://${roomId}.${BASE_HOST}`
@@ -111,14 +115,20 @@ export class Browser {
   }
 }
 
-export async function createRoom(browser: Browser, name = 'Test room', location = 'apac'): Promise<CreateRoomResponse> {
-  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name, location })
-  if (reply.status !== 201)
-    throw new Error(`Room creation failed with ${reply.status}`)
-  return reply.body
+export interface TestRoom {
+  roomId: string
+  setupToken: string
 }
 
-export async function setUp(browser: Browser, authenticator: SoftAuthenticator, room: CreateRoomResponse): Promise<Reply<SetupFinishResponse>> {
+export async function createRoom(browser: Browser, name = 'Test room', location = 'apac'): Promise<TestRoom> {
+  const setupToken = randomToken()
+  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name, location, setupToken })
+  if (reply.status !== 201)
+    throw new Error(`Room creation failed with ${reply.status}`)
+  return { roomId: reply.body.roomId, setupToken }
+}
+
+export async function setUp(browser: Browser, authenticator: SoftAuthenticator, room: TestRoom): Promise<Reply<SetupFinishResponse>> {
   const origin = roomOrigin(room.roomId)
   const options = await browser.post<SetupOptionsResponse>(`${origin}/api/room/setup/options`, { setupToken: room.setupToken })
   const credential = await authenticator.create(origin, options.body.options)
@@ -126,10 +136,11 @@ export async function setUp(browser: Browser, authenticator: SoftAuthenticator, 
     setupToken: room.setupToken,
     credential,
     wrappedKey: WRAPPED_KEY,
+    name: SEALED_NAME,
   })
 }
 
-export async function openRoom(browser: Browser, authenticator: SoftAuthenticator, name?: string): Promise<CreateRoomResponse> {
+export async function openRoom(browser: Browser, authenticator: SoftAuthenticator, name?: string): Promise<TestRoom> {
   const room = await createRoom(browser, name)
   const reply = await setUp(browser, authenticator, room)
   if (reply.status !== 200)
@@ -153,7 +164,6 @@ export async function addPasskey(browser: Browser, authenticator: SoftAuthentica
   return await browser.post<PasskeysResponse>(`${origin}/api/room/passkeys/finish`, { credential, wrappedKey })
 }
 
-export const SEALED_NAME = 's'.repeat(254)
 export const SEALED_PASSPHRASE = 'p'.repeat(574)
 
 export interface TestInvite {
@@ -294,7 +304,7 @@ export class ChatSocket {
   }
 }
 
-export async function upgrade(browser: Browser, roomId: string, options: { rev?: number, room?: string, origin?: string } = {}): Promise<Response> {
+export async function upgrade(browser: Browser, roomId: string, options: { rev?: number, room?: string, member?: string, origin?: string } = {}): Promise<Response> {
   const origin = roomOrigin(roomId)
   const jar = browser.cookies.get(origin)
   const url = new URL('/api/room/socket', origin)
@@ -302,6 +312,8 @@ export async function upgrade(browser: Browser, roomId: string, options: { rev?:
     url.searchParams.set('rev', String(options.rev))
   if (options.room !== undefined)
     url.searchParams.set('room', options.room)
+  if (options.member !== undefined)
+    url.searchParams.set('member', options.member)
   return await exports.default.fetch(url.href, {
     headers: {
       'Upgrade': 'websocket',
@@ -389,4 +401,12 @@ export async function issueCode(uses = 1, lifetime = 60 * 60 * 1000): Promise<st
   if (!result.ok)
     throw new Error(result.error)
   return code
+}
+
+export async function runSchedule(now = Date.now()): Promise<void> {
+  const context = createExecutionContext()
+  await worker.scheduled(createScheduledController({
+    scheduledTime: new Date(now),
+  }), env, context)
+  await waitOnExecutionContext(context)
 }

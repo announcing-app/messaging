@@ -27,25 +27,31 @@ import type { RoomLocation } from '../shared/location.ts'
 import type { PushKeyResponse } from '../shared/push.ts'
 import type { Admission } from './creation.ts'
 import type { ImagePart, SealedImage } from './room/images.ts'
-import type { Result, Room } from './room/index.ts'
+import type { PassClaim, Result, Room } from './room/index.ts'
 import type { RelyingParty } from './webauthn.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { routePath } from 'hono/route'
 import { DELETE_LIMIT, normalizeRoomName, SEALED_ICON_PATTERN, SEALED_NAME_PATTERN, SEALED_PASSPHRASE_PATTERN } from '../shared/api.ts'
 import { CLOSE_CODES, isMessageId, SEALED_MESSAGE_MAX_LENGTH, SEALED_MESSAGE_PATTERN } from '../shared/chat.ts'
 import { isUserId } from '../shared/handle.ts'
 import { SEALED_IMAGE_MAX_SIZE, SEALED_THUMBNAIL_MAX_SIZE } from '../shared/images.ts'
 import { isLocation, suggestLocation } from '../shared/location.ts'
+import { SEALED_PREVIEW_PATTERN } from '../shared/push.ts'
 import { resolveSite } from '../shared/site.ts'
-import { generateRoomId } from '../shared/subdomain.ts'
+import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
+import { networksOf } from './address.ts'
 import { admit, alertOperator, returnCode, tidyCreation } from './creation.ts'
 import { describeDevice } from './device.ts'
-import { addEntry, findEntry, removeEntry } from './directory.ts'
+import { addEntry, findEntry, findSetup, forgetEntries, recallEntry, removeEntry } from './directory.ts'
+import { logProblem } from './log.ts'
 import { roomManifest } from './manifest.ts'
 import { runOperations, tidyOperations } from './operator.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
 import { readSettings } from './settings.ts'
+import { hashToken } from './tokens.ts'
+import { visitRooms } from './upkeep.ts'
 import { isObject, parseAuthentication, parsePush, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
@@ -62,6 +68,12 @@ interface App {
 }
 type Ctx = Context<App>
 
+const ANSWER_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'`,
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'X-Content-Type-Options': 'nosniff',
+}
 const PASS_COOKIE = 'pass'
 const PASS_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 const MAX_BODY_SIZE = 32 * 1024
@@ -80,11 +92,11 @@ function siteOf(c: Ctx) {
   return resolveSite(new URL(c.req.url).hostname, c.env.BASE_DOMAIN)
 }
 
-async function findPlace(c: Ctx): Promise<Place> {
+async function findPlace(c: Ctx, find: typeof findEntry): Promise<Place> {
   const site = siteOf(c)
   if (site.kind !== 'room')
     return site
-  const entry = await findEntry(c.env.DB, site.label)
+  const entry = await find(c.env.DB, site.label)
   if (!entry)
     return { kind: 'none' }
   const label = entry.alias ?? entry.id
@@ -97,15 +109,9 @@ function placeOf(c: Ctx): Promise<Place> {
   const known = c.get('place')
   if (known)
     return known
-  const place = findPlace(c)
+  const place = findPlace(c, recallEntry)
   c.set('place', place)
   return place
-}
-
-function roomOrigin(c: Ctx, label: string): string {
-  const url = new URL(c.req.url)
-  url.hostname = `${label}.${c.env.BASE_DOMAIN.toLowerCase()}`
-  return url.origin
 }
 
 function inRoom(c: Ctx, id: string) {
@@ -151,6 +157,16 @@ function passOf(c: Ctx): string | undefined {
   return parseToken(getCookie(c, PASS_COOKIE, 'host'))
 }
 
+async function claimOf(c: Ctx): Promise<PassClaim | undefined> {
+  const token = passOf(c)
+  return token
+    ? {
+        hash: await hashToken(token),
+        member: c.req.header('X-Member') ?? c.req.query('member'),
+      }
+    : undefined
+}
+
 function setPass(c: Ctx, token: string): void {
   setCookie(c, PASS_COOKIE, token, {
     prefix: 'host',
@@ -164,15 +180,26 @@ function setPass(c: Ctx, token: string): void {
 
 async function sessionOf(c: Ctx, stub: DurableObjectStub<Room>): Promise<RoomSession | null> {
   const token = passOf(c)
-  const { session, renew } = await stub.session(token)
-  if (token && renew)
+  const claim = await claimOf(c)
+  if (!token || !claim)
+    return null
+  const { session, renew } = await stub.session(claim)
+  if (renew)
     setPass(c, token)
   return session
 }
 
 app.use('/api/*', async (c, next) => {
   await next()
-  c.header('Cache-Control', 'no-store')
+  for (const [name, value] of Object.entries(ANSWER_HEADERS))
+    c.header(name, value)
+})
+
+app.use('/api/*', async (c, next) => {
+  const [network] = networksOf(c.req.header('CF-Connecting-IP'))
+  if (network && !(await c.env.REQUESTS.limit({ key: network })).success)
+    return failure(c, 'slow_down', 429)
+  await next()
 })
 
 app.use('/api/*', async (c, next) => {
@@ -206,27 +233,37 @@ app.use('/api/room/*', async (c, next) => {
 })
 
 app.get('/api/site', async (c) => {
-  const place = await placeOf(c)
+  const place = await findPlace(c, findEntry)
   if (place.kind !== 'room' && passOf(c))
     clearPass(c)
   if (place.kind === 'base') {
-    const { creation, challenge } = await readSettings(c.env.DB)
+    const { creation, challenge, legal } = await readSettings(c.env.DB)
     return c.json<SiteResponse>({
       kind: 'base',
       location: suggestLocation(c.req.raw.cf as IncomingRequestCfProperties | undefined),
       creation: { code: creation === 'code', challenge: challenge?.site ?? null },
+      legal,
     })
   }
   if (place.kind === 'moved') {
     return c.json<SiteResponse>({
       kind: 'moved',
-      origin: roomOrigin(c, place.label),
+      label: place.label,
     })
   }
   if (place.kind === 'none')
     return c.json<SiteResponse>({ kind: 'none' }, 404)
   const room = inRoom(c, place.id)
-  return c.json<SiteResponse>({ kind: 'room', roomId: room.id, session: await sessionOf(c, room.stub) })
+  const [session, { legal }] = await Promise.all([
+    sessionOf(c, room.stub),
+    readSettings(c.env.DB),
+  ])
+  return c.json<SiteResponse>({
+    kind: 'room',
+    roomId: room.id,
+    session,
+    legal,
+  })
 })
 
 app.get('/api/room/manifest', async (c) => {
@@ -247,24 +284,45 @@ const REFUSED_STATUS = {
   day_limit: 429,
 } as const
 
-async function createRoom(c: Ctx, name: string, location: RoomLocation): Promise<CreateRoomResponse | undefined> {
+interface NewRoom {
+  name: string
+  location: RoomLocation
+  setupHash: string
+}
+
+function createObject(c: Ctx, roomId: string, { name, location, setupHash }: NewRoom) {
+  return c.executionCtx.exports.Room.getByName(roomId, { locationHint: location }).create({ roomId, name, setupHash })
+}
+
+async function createdBefore(c: Ctx, wanted: NewRoom): Promise<string | undefined> {
+  const roomId = await findSetup(c.env.DB, wanted.setupHash)
+  if (roomId)
+    await createObject(c, roomId, wanted)
+  return roomId
+}
+
+async function createRoom(c: Ctx, wanted: NewRoom): Promise<string | undefined> {
   const db = c.env.DB
   for (let attempt = 0; attempt < ROOM_ID_ATTEMPTS; attempt++) {
     const roomId = generateRoomId()
     if (!await addEntry(db, {
       id: roomId,
-      location,
+      location: wanted.location,
+      setupHash: wanted.setupHash,
       now: Date.now(),
     })) {
+      const before = await createdBefore(c, wanted)
+      if (before)
+        return before
       continue
     }
     try {
-      const created = await c.executionCtx.exports.Room.getByName(roomId, { locationHint: location }).create({ roomId, name })
+      const created = await createObject(c, roomId, wanted)
       if (created.ok)
-        return { roomId, setupToken: created.value.setupToken }
+        return roomId
     }
     catch (error) {
-      console.error(error)
+      logProblem('A room could not be created', error)
     }
     await removeEntry(db, roomId)
   }
@@ -277,8 +335,13 @@ app.post('/api/rooms', async (c) => {
   const body = await bodyOf(c)
   const name = normalizeRoomName(body?.name)
   const location = body?.location
-  if (!name || !isLocation(location))
+  const setupToken = parseToken(body?.setupToken)
+  if (!name || !isLocation(location) || !setupToken)
     return failure(c, 'bad_request', 400)
+  const wanted = { name, location, setupHash: await hashToken(setupToken) }
+  const before = await createdBefore(c, wanted)
+  if (before)
+    return c.json<CreateRoomResponse>({ roomId: before }, 201)
 
   const settings = await readSettings(c.env.DB)
   let admission: Admission
@@ -291,35 +354,41 @@ app.post('/api/rooms', async (c) => {
     })
   }
   catch (error) {
-    console.error(error)
+    logProblem('It could not be decided who may create a room', error)
     return failure(c, 'unavailable', 503)
   }
-  if (!admission.ok)
-    return failure(c, admission.error, REFUSED_STATUS[admission.error])
+  if (!admission.ok) {
+    const meanwhile = await createdBefore(c, wanted)
+    return meanwhile
+      ? c.json<CreateRoomResponse>({ roomId: meanwhile }, 201)
+      : failure(c, admission.error, REFUSED_STATUS[admission.error])
+  }
   if (admission.limitReached) {
     const text = `${c.env.BASE_DOMAIN}: the limit of ${settings.roomsPerDay} new rooms a day has been reached. Until 00:00 UTC, rooms can be created only with a code.`
     console.warn(text)
     if (settings.alerts)
       c.executionCtx.waitUntil(alertOperator(settings.alerts, text))
   }
-  const room = await createRoom(c, name, location)
-  if (!room) {
+  const roomId = await createRoom(c, wanted)
+  if (!roomId) {
     if (admission.code)
       await returnCode(c.env.DB, admission.code)
     return failure(c, 'unavailable', 503)
   }
-  return c.json<CreateRoomResponse>(room, 201)
+  return c.json<CreateRoomResponse>({ roomId }, 201)
 })
 
 app.get('/api/rooms/:id', async (c) => {
   if (siteOf(c).kind !== 'base')
     return failure(c, 'not_found', 404)
   const id = c.req.param('id')
+  if (!isValidRoomId(id))
+    return failure(c, 'room_not_found', 404)
   const entry = await findEntry(c.env.DB, id)
-  return entry?.id === id
-    ? c.json<RoomAddressResponse>({
-        origin: roomOrigin(c, entry.alias ?? entry.id),
-      })
+  if (entry?.id === id)
+    return c.json<RoomAddressResponse>({ label: entry.alias ?? entry.id })
+  return await c.executionCtx.exports.Room.getByName(id).wake()
+    ? failure(c, 'unavailable', 503)
     : failure(c, 'room_not_found', 404)
 })
 
@@ -360,13 +429,15 @@ app.post('/api/room/setup/finish', async (c) => {
     return failure(c, 'setup_unavailable', 403)
   const response = parseRegistration(body?.credential)
   const wrappedKey = parseWrappedKey(body?.wrappedKey)
-  if (!response || !wrappedKey)
+  const name = parseSealed(body?.name, SEALED_NAME_PATTERN)
+  if (!response || !wrappedKey || !name)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.setupFinish({
     setupToken,
     rp: room.rp,
     response,
     wrappedKey,
+    name,
     device: describeDevice(c.req.header('User-Agent')),
   })
   if (!result.ok) {
@@ -383,11 +454,11 @@ app.post('/api/room/auth/options', async (c) => {
   if (!room)
     return failure(c, 'room_not_found', 404)
   const result = await room.stub.authOptions({
-    passToken: passOf(c),
+    claim: await claimOf(c),
     rpId: room.rp.id,
   })
   if (!result.ok)
-    return failure(c, 'room_not_found', 404)
+    return roomFailure(c, result)
   return c.json<AuthOptionsResponse>({ options: result.value, expiresIn: CHALLENGE_LIFETIME })
 })
 
@@ -401,7 +472,7 @@ app.post('/api/room/auth/finish', async (c) => {
   const result = await room.stub.authFinish({
     rp: room.rp,
     response,
-    passToken: passOf(c),
+    claim: await claimOf(c),
     device: describeDevice(c.req.header('User-Agent')),
   })
   if (!result.ok) {
@@ -413,9 +484,11 @@ app.post('/api/room/auth/finish', async (c) => {
   return c.json<AuthFinishResponse>({ session: result.value.session, wrappedKey: result.value.wrappedKey })
 })
 
-const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = {
+const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409 | 429>> = {
   not_found: 404,
+  room_not_found: 404,
   not_entered: 401,
+  moved: 409,
   auth_required: 403,
   forbidden: 403,
   wrong_passphrase: 403,
@@ -428,6 +501,7 @@ const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = 
   duplicate: 409,
   storage_full: 409,
   push_expired: 409,
+  slow_down: 429,
 }
 
 function roomFailure(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
@@ -440,22 +514,28 @@ function roomFailure(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
   return c.json(body, ROOM_ERROR_STATUS[error] ?? 400)
 }
 
-app.get('/api/room/passkeys', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.passkeys(passOf(c))
+function forMembers(method: 'get' | 'post', path: string, handle: (c: Ctx, room: ReturnType<typeof inRoom>, claim: PassClaim) => Promise<Response>): void {
+  app.on(method, path, async (c) => {
+    const room = await roomOf(c)
+    if (!room)
+      return failure(c, 'room_not_found', 404)
+    const claim = await claimOf(c)
+    return claim
+      ? await handle(c, room, claim)
+      : failure(c, 'not_entered', 401)
+  })
+}
+
+forMembers('get', '/api/room/passkeys', async (c, room, claim) => {
+  const result = await room.stub.passkeys(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<PasskeysResponse>(result.value)
 })
 
-app.post('/api/room/passkeys/options', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/passkeys/options', async (c, room, claim) => {
   const result = await room.stub.addPasskeyOptions({
-    passToken: passOf(c),
+    claim,
     rpId: room.rp.id,
   })
   if (!result.ok)
@@ -463,17 +543,14 @@ app.post('/api/room/passkeys/options', async (c) => {
   return c.json<AddPasskeyOptionsResponse>({ ...result.value, expiresIn: CHALLENGE_LIFETIME })
 })
 
-app.post('/api/room/passkeys/finish', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/passkeys/finish', async (c, room, claim) => {
   const body = await bodyOf(c)
   const response = parseRegistration(body?.credential)
   const wrappedKey = parseWrappedKey(body?.wrappedKey)
   if (!response || !wrappedKey)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.addPasskeyFinish({
-    passToken: passOf(c),
+    claim,
     rp: room.rp,
     response,
     wrappedKey,
@@ -498,29 +575,23 @@ function parseUserId(value: unknown): string | undefined {
 function adminAction<T>(
   path: string,
   parse: (body: Record<string, unknown>) => T | undefined,
-  act: (stub: DurableObjectStub<Room>, passToken: string | undefined, input: T) => Promise<Result<AdminState>>,
+  act: (stub: DurableObjectStub<Room>, claim: PassClaim, input: T) => Promise<Result<AdminState>>,
   status: 200 | 201 = 200,
 ): void {
-  app.post(path, async (c) => {
-    const room = await roomOf(c)
-    if (!room)
-      return failure(c, 'room_not_found', 404)
+  forMembers('post', path, async (c, room, claim) => {
     const body = await bodyOf(c)
     const input = body && parse(body)
     if (input === undefined)
       return failure(c, 'bad_request', 400)
-    const result = await act(room.stub, passOf(c), input)
+    const result = await act(room.stub, claim, input)
     if (!result.ok)
       return roomFailure(c, result)
     return c.json<AdminState>(result.value, status)
   })
 }
 
-app.get('/api/room/admin', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.adminState(passOf(c))
+forMembers('get', '/api/room/admin', async (c, room, claim) => {
+  const result = await room.stub.adminState(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<AdminState>(result.value)
@@ -529,13 +600,13 @@ app.get('/api/room/admin', async (c) => {
 adminAction(
   '/api/room/admin/name',
   body => normalizeRoomName(body.name),
-  (stub, passToken, name) => stub.renameRoom({ passToken, name }),
+  (stub, claim, name) => stub.renameRoom({ claim, name }),
 )
 
 adminAction(
   '/api/room/admin/passphrase',
   body => parseSealed(body.passphrase, SEALED_PASSPHRASE_PATTERN),
-  (stub, passToken, passphrase) => stub.setPassphrase({ passToken, passphrase }),
+  (stub, claim, passphrase) => stub.setPassphrase({ claim, passphrase }),
 )
 
 adminAction(
@@ -558,14 +629,14 @@ adminAction(
       wrappedKey,
     }
   },
-  (stub, passToken, input) => stub.invite({ passToken, ...input }),
+  (stub, claim, input) => stub.invite({ claim, ...input }),
   201,
 )
 
 adminAction(
   '/api/room/admin/invites/revoke',
   body => parseUserId(body.userId),
-  (stub, passToken, userId) => stub.revokeInvite({ passToken, userId }),
+  (stub, claim, userId) => stub.revokeInvite({ claim, userId }),
 )
 
 adminAction(
@@ -577,13 +648,19 @@ adminAction(
       ? { userId, name }
       : undefined
   },
-  (stub, passToken, input) => stub.renameMember({ passToken, ...input }),
+  (stub, claim, input) => stub.renameMember({ claim, ...input }),
 )
 
 adminAction(
   '/api/room/admin/members/suspend',
   body => parseUserId(body.userId),
-  (stub, passToken, userId) => stub.suspendMember({ passToken, userId }),
+  (stub, claim, userId) => stub.suspendMember({ claim, userId }),
+)
+
+adminAction(
+  '/api/room/admin/members/clear',
+  body => parseUserId(body.userId),
+  (stub, claim, userId) => stub.clearProfile({ claim, userId }),
 )
 
 adminAction(
@@ -594,7 +671,7 @@ adminAction(
       ? { userId, admin: body.admin }
       : undefined
   },
-  (stub, passToken, input) => stub.setRole({ passToken, ...input }),
+  (stub, claim, input) => stub.setRole({ claim, ...input }),
 )
 
 adminAction(
@@ -606,7 +683,7 @@ adminAction(
       ? { userId, passId }
       : undefined
   },
-  (stub, passToken, input) => stub.revokeMemberPass({ passToken, ...input }),
+  (stub, claim, input) => stub.revokeMemberPass({ claim, ...input }),
 )
 
 adminAction(
@@ -614,16 +691,14 @@ adminAction(
   body => typeof body.paused === 'boolean'
     ? body.paused
     : undefined,
-  (stub, passToken, paused) => stub.setJoining({ passToken, paused }),
+  (stub, claim, paused) => stub.setJoining({ claim, paused }),
 )
 
-app.post('/api/room/admin/delete', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.deleteRoom(passOf(c))
+forMembers('post', '/api/room/admin/delete', async (c, room, claim) => {
+  const result = await room.stub.deleteRoom(claim)
   if (!result.ok)
     return roomFailure(c, result)
+  forgetEntries()
   clearPass(c)
   return c.json({})
 })
@@ -646,32 +721,34 @@ app.get('/api/room/socket', async (c) => {
   const place = await placeOf(c)
   if (place.kind !== 'room' || (c.req.query('room') ?? place.id) !== place.id)
     return closedSocket('moved')
-  const headers = new Headers({ Upgrade: 'websocket' })
-  const passToken = passOf(c)
-  if (passToken)
-    headers.set('X-Pass', passToken)
-  return await inRoom(c, place.id).stub.fetch(new Request(url, { headers }))
+  const claim = await claimOf(c)
+  if (!claim)
+    return closedSocket('not_entered')
+  const answer = await inRoom(c, place.id).stub.fetch(new Request(url, {
+    headers: { 'Upgrade': 'websocket', 'X-Pass': claim.hash },
+  }))
+  if (answer.webSocket)
+    return answer
+  if (answer.status === 429)
+    return failure(c, 'slow_down', 429)
+  return closedSocket(answer.status === 409
+    ? 'moved'
+    : 'not_entered')
 })
 
-app.get('/api/room/passes', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.passes(passOf(c))
+forMembers('get', '/api/room/passes', async (c, room, claim) => {
+  const result = await room.stub.passes(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<PassesResponse>(result.value)
 })
 
-app.post('/api/room/passes/revoke', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/passes/revoke', async (c, room, claim) => {
   const passId = parsePassId((await bodyOf(c))?.passId)
   if (!passId)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.revokePass({
-    passToken: passOf(c),
+    claim,
     passId,
   })
   if (!result.ok)
@@ -681,15 +758,12 @@ app.post('/api/room/passes/revoke', async (c) => {
   return c.json<PassesResponse>({ passes: result.value.passes })
 })
 
-app.post('/api/room/messages/delete', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/messages/delete', async (c, room, claim) => {
   const ids = (await bodyOf(c))?.ids
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > DELETE_LIMIT || !ids.every(isMessageId) || new Set(ids).size !== ids.length)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.deleteMessages({
-    passToken: passOf(c),
+    claim,
     ids,
   })
   if (!result.ok)
@@ -707,27 +781,26 @@ async function imageOf(c: Ctx): Promise<SealedImage | undefined> {
   }
   const id = form.get('id')
   const body = parseSealed(form.get('body'), SEALED_MESSAGE_PATTERN)
+  const preview = parseSealed(form.get('preview'), SEALED_PREVIEW_PATTERN)
   const thumbnail = await parseSealedBytes(form.get('thumbnail'), SEALED_THUMBNAIL_MAX_SIZE)
   const image = await parseSealedBytes(form.get('image'), SEALED_IMAGE_MAX_SIZE)
   return isMessageId(id) && body && thumbnail && image
     ? {
         id,
         body,
+        preview,
         thumbnail,
         image,
       }
     : undefined
 }
 
-app.post(IMAGES_PATH, async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', IMAGES_PATH, async (c, room, claim) => {
   const image = await imageOf(c)
   if (!image)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.addImage({
-    passToken: passOf(c),
+    claim,
     ...image,
   })
   if (!result.ok)
@@ -735,10 +808,7 @@ app.post(IMAGES_PATH, async (c) => {
   return c.json({})
 })
 
-app.get(IMAGES_PATH, async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('get', IMAGES_PATH, async (c, room, claim) => {
   const query = c.req.query('before')
   const before = query === undefined
     ? undefined
@@ -746,7 +816,7 @@ app.get(IMAGES_PATH, async (c) => {
   if (before !== undefined && !(Number.isSafeInteger(before) && before > 0))
     return failure(c, 'bad_request', 400)
   const result = await room.stub.images({
-    passToken: passOf(c),
+    claim,
     before,
   })
   if (!result.ok)
@@ -755,15 +825,12 @@ app.get(IMAGES_PATH, async (c) => {
 })
 
 function imageRoute(path: string, part: ImagePart): void {
-  app.get(path, async (c) => {
-    const room = await roomOf(c)
-    if (!room)
-      return failure(c, 'room_not_found', 404)
+  forMembers('get', path, async (c, room, claim) => {
     const id = c.req.param('id')
     if (!isMessageId(id))
       return failure(c, 'bad_request', 400)
     const result = await room.stub.image({
-      passToken: passOf(c),
+      claim,
       id,
       part,
     })
@@ -776,20 +843,14 @@ function imageRoute(path: string, part: ImagePart): void {
 imageRoute(`${IMAGES_PATH}/:id`, 'image')
 imageRoute(`${IMAGES_PATH}/:id/thumbnail`, 'thumbnail')
 
-app.get('/api/room/profile', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.profile(passOf(c))
+forMembers('get', '/api/room/profile', async (c, room, claim) => {
+  const result = await room.stub.profile(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<ProfileResponse>(result.value)
 })
 
-app.post('/api/room/profile', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/profile', async (c, room, claim) => {
   const body = await bodyOf(c)
   if (!body)
     return failure(c, 'bad_request', 400)
@@ -811,7 +872,7 @@ app.post('/api/room/profile', async (c) => {
   if (profile.displayName === undefined && profile.icon === undefined)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.setProfile({
-    passToken: passOf(c),
+    claim,
     profile,
   })
   if (!result.ok)
@@ -819,15 +880,12 @@ app.post('/api/room/profile', async (c) => {
   return c.json({})
 })
 
-app.get('/api/room/icons/:userId', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('get', '/api/room/icons/:userId', async (c, room, claim) => {
   const userId = c.req.param('userId')
   if (!isUserId(userId))
     return failure(c, 'bad_request', 400)
   const result = await room.stub.icon({
-    passToken: passOf(c),
+    claim,
     userId,
   })
   if (!result.ok)
@@ -835,26 +893,20 @@ app.get('/api/room/icons/:userId', async (c) => {
   return c.json<IconResponse>(result.value)
 })
 
-app.get('/api/room/push', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.pushKey(passOf(c))
+forMembers('get', '/api/room/push', async (c, room, claim) => {
+  const result = await room.stub.pushKey(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<PushKeyResponse>(result.value)
 })
 
-app.post('/api/room/push', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
+forMembers('post', '/api/room/push', async (c, room, claim) => {
   const body = await bodyOf(c)
   const subscription = body && await parsePush(body, c.env.PUSH_HOSTS.split(' '))
   if (!subscription)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.savePush({
-    passToken: passOf(c),
+    claim,
     origin: room.rp.origin,
     subscription,
   })
@@ -863,21 +915,15 @@ app.post('/api/room/push', async (c) => {
   return c.json({})
 })
 
-app.post('/api/room/push/remove', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.removePush(passOf(c))
+forMembers('post', '/api/room/push/remove', async (c, room, claim) => {
+  const result = await room.stub.removePush(claim)
   if (!result.ok)
     return roomFailure(c, result)
   return c.json({})
 })
 
-app.post('/api/room/leave', async (c) => {
-  const room = await roomOf(c)
-  if (!room)
-    return failure(c, 'room_not_found', 404)
-  const result = await room.stub.leave(passOf(c))
+forMembers('post', '/api/room/leave', async (c, room, claim) => {
+  const result = await room.stub.leave(claim)
   if (!result.ok)
     return roomFailure(c, result)
   clearPass(c)
@@ -935,10 +981,16 @@ app.post('/api/room/invite/finish', async (c) => {
 
 app.all('/api/*', c => failure(c, 'not_found', 404))
 
+app.onError((error, c) => {
+  logProblem(`${c.req.method} ${routePath(c)} failed`, error)
+  return failure(c, 'unavailable', 503)
+})
+
 export default {
   fetch: app.fetch,
-  async scheduled(controller, env) {
+  async scheduled(controller, env, ctx) {
     await tidyCreation(env.DB, controller.scheduledTime)
     await tidyOperations(env.DB, controller.scheduledTime)
+    await visitRooms(env.DB, ctx.exports.Room, controller.scheduledTime)
   },
 } satisfies ExportedHandler<Env>

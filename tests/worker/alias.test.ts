@@ -15,6 +15,7 @@ import {
   enter,
   invite,
   join,
+  NO_LINKS,
   openRoom,
   operate,
   roomOrigin,
@@ -52,7 +53,7 @@ describe('a room with an address of its own', () => {
       status: 200,
       body: {
         kind: 'moved',
-        origin: roomOrigin('lunch-club'),
+        label: 'lunch-club',
       },
     })
     expect(owner.pass(roomId)).toBeUndefined()
@@ -61,7 +62,12 @@ describe('a room with an address of its own', () => {
       body: { error: 'room_not_found' },
     })
 
-    expect((await owner.site('lunch-club')).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await owner.site('lunch-club')).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
     const entered = await enter(owner, authenticator, 'lunch-club')
     expect(entered.status).toBe(200)
     expect(entered.body.session.admin).toBe(true)
@@ -119,7 +125,12 @@ describe('a room with an address of its own', () => {
       status: 404,
       body: { kind: 'none' },
     })
-    expect((await owner.site(roomId)).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await owner.site(roomId)).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
   })
 
   it('keeps its entry passes when the same address is set again', async () => {
@@ -160,13 +171,15 @@ describe('a room with an address of its own', () => {
   it('is never given to a new room as its first address', async () => {
     const { roomId } = await room()
     await operate({ do: 'alias', room: roomId, alias: 'k7m2p9xq' })
-    const entry = {
+    const add = (id: string) => addEntry(env.DB, {
+      id,
       location: 'apac',
+      setupHash: `setup of ${id}`,
       now: Date.now(),
-    }
-    expect(await addEntry(env.DB, { id: 'k7m2p9xq', ...entry })).toBe(false)
-    expect(await addEntry(env.DB, { id: roomId, ...entry })).toBe(false)
-    expect(await addEntry(env.DB, { id: 'w3e5r7t9', ...entry })).toBe(true)
+    })
+    expect(await add('k7m2p9xq')).toBe(false)
+    expect(await add(roomId)).toBe(false)
+    expect(await add('w3e5r7t9')).toBe(true)
   })
 })
 
@@ -246,13 +259,9 @@ describe('asking the base domain for a room', () => {
   it('gives the current address of a room, by its permanent name only', async () => {
     const { owner, roomId } = await room()
     const ask = (id: string) => owner.get<RoomAddressResponse & ApiErrorBody>(`${BASE_ORIGIN}/api/rooms/${id}`)
-    expect((await ask(roomId)).body).toEqual({
-      origin: roomOrigin(roomId),
-    })
+    expect((await ask(roomId)).body).toEqual({ label: roomId })
     await operate({ do: 'alias', room: roomId, alias: 'quiz' })
-    expect((await ask(roomId)).body).toEqual({
-      origin: roomOrigin('quiz'),
-    })
+    expect((await ask(roomId)).body).toEqual({ label: 'quiz' })
     expect(await ask('quiz')).toMatchObject({
       status: 404,
       body: { error: 'room_not_found' },
@@ -263,6 +272,20 @@ describe('asking the base domain for a room', () => {
       body: { error: 'room_not_found' },
     })
     expect((await owner.get<SiteResponse>(`${roomOrigin('quiz')}/api/site`)).body).toEqual({ kind: 'none' })
+  })
+
+  it('does not call a room gone while the room itself is still there', async () => {
+    const { owner, roomId } = await room()
+    await env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(roomId).run()
+    expect(await owner.get(`${BASE_ORIGIN}/api/rooms/${roomId}`)).toMatchObject({
+      status: 503,
+      body: { error: 'unavailable' },
+    })
+    await exports.Room.getByName(roomId).erase()
+    expect(await owner.get(`${BASE_ORIGIN}/api/rooms/${roomId}`)).toMatchObject({
+      status: 404,
+      body: { error: 'room_not_found' },
+    })
   })
 
   it('is not answered elsewhere', async () => {

@@ -110,6 +110,15 @@ test.describe('notifications', () => {
     await expect(offer).toHaveCount(0)
 
     await admin.page.route('**/api/room/push', route => route.fulfill({
+      status: 429,
+      json: { error: 'slow_down' },
+    }))
+    await admin.page.reload()
+    await admin.page.getByTestId('open-settings').click()
+    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'on')
+    await admin.page.unroute('**/api/room/push')
+
+    await admin.page.route('**/api/room/push', route => route.fulfill({
       status: 400,
       json: { error: 'bad_request' },
     }))
@@ -297,8 +306,8 @@ test.describe('notifications', () => {
     await turnOn(hana)
     await hana.page.goto('about:blank')
     await sendMessage(admin.page, 'ラーメンにします')
-    await expect.poll(() => hana.push.texts()).toEqual(['ごはん | メンバー: ラーメンにします'])
+    await expect.poll(() => hana.push.texts()).toEqual(['ごはん | Owner: ラーメンにします'])
     await sendPictures(admin.page, [await picture(admin.page)])
-    await expect.poll(() => hana.push.texts()).toEqual(['ごはん | メンバー が画像を送りました。\n未読 2 件'])
+    await expect.poll(() => hana.push.texts()).toEqual(['ごはん | Owner が画像を送りました。\n未読 2 件'])
   })
 })

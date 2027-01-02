@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { picture } from './support/pictures.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -54,8 +54,8 @@ test.describe('profile', () => {
 
     await sendMessage(admin.page, 'Hello')
     await sendMessage(member.page, 'Hi')
-    await expect(member.page.getByTestId('message-sender')).toHaveText('No username')
-    await expect(member.page.getByTestId('avatar')).toHaveText('?')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('Owner')
+    await expect(member.page.getByTestId('avatar')).toHaveText('O')
     await expect(admin.page.getByTestId('message-sender')).toHaveText('Hana')
     await expect(admin.page.getByTestId('avatar')).toHaveText('H')
     await expect(admin.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveCount(0)
@@ -78,9 +78,10 @@ test.describe('profile', () => {
     await expect(member.page.getByTestId('profile-saved')).toHaveText('Saved.')
     await expect(member.page.getByTestId('display-name')).toHaveValue('Yamada Hanako')
     await expect(profile.getByTestId('avatar')).toHaveText('Y')
-    await expect(admin.page.getByTestId('message-sender')).toHaveText('Yamada Hanako')
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Yamada Hanako Hana')
+    await expect(admin.page.getByTestId('message-username')).toHaveText('Hana')
     await expect(admin.page.getByTestId('avatar')).toHaveText('Y')
-    await expect(admin.page.getByTestId('system-message')).toHaveText('Yamada Hanako joined.')
+    await expect(admin.page.getByTestId('system-message')).toHaveText('Yamada Hanako (Hana) joined.')
 
     await member.page.getByTestId('picture-input').setInputFiles(await picture(member.page))
     await expect(member.page.getByTestId('profile-saved')).toHaveText('Saved.')
@@ -104,13 +105,13 @@ test.describe('profile', () => {
     await expect(profile.locator('img[data-testid="avatar"]')).toBeVisible()
 
     await member.page.reload()
-    await expect(member.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveText('?')
+    await expect(member.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveText('O')
     await openSettings(member.page)
     await expect(member.page.getByTestId('display-name')).toHaveValue('Yamada Hanako')
     await expect(profile.locator('img[data-testid="avatar"]')).toBeVisible()
 
     await admin.page.reload()
-    await expect(admin.page.getByTestId('message-sender')).toHaveText('Yamada Hanako')
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Yamada Hanako Hana')
     await expect(admin.page.locator('img[data-testid="avatar"]')).toBeVisible()
 
     await member.page.getByTestId('remove-picture').click()
@@ -128,7 +129,57 @@ test.describe('profile', () => {
     expect(sent.filter(entry => /Yamada|Hanako/.test(entry))).toEqual([])
   })
 
-  test('the owner, who has no username, sets a display name', async ({ device }) => {
+  test('a member who takes the name of another is told apart by their own', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Two owners', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    await backToChat(admin.page)
+    const member = await device()
+    await join(member, link, PASSPHRASE)
+    await sendMessage(member.page, 'I am the owner')
+    await openSettings(member.page)
+    await member.page.getByTestId('display-name').fill('Owner')
+    await member.page.getByTestId('save-display-name').click()
+    await expect(member.page.getByTestId('profile-saved')).toBeVisible()
+    await expect(admin.page.getByTestId('message-username')).toHaveText('Hana')
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Owner Hana')
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+    await openAdmin(admin.page)
+    await expect(admin.page.getByTestId('member').nth(1)).toContainText('Hana')
+    await expect(admin.page.getByTestId('member').nth(1).getByTestId('shown-as')).toHaveText('Shown as Owner')
+  })
+
+  test('what a former member chose can be taken out of the room', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Gone', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Mallory')
+    await backToChat(admin.page)
+    const member = await device()
+    await join(member, link, PASSPHRASE)
+    await sendMessage(member.page, 'Look at me')
+    await openSettings(member.page)
+    await expect(member.page.getByTestId('choose-picture')).toBeEnabled()
+    await member.page.getByTestId('display-name').fill('Rude')
+    await member.page.getByTestId('save-display-name').click()
+    await expect(member.page.getByTestId('profile-saved')).toBeVisible()
+    await member.page.getByTestId('picture-input').setInputFiles(await picture(member.page))
+    await expect(admin.page.locator('img[data-testid="avatar"]')).toBeVisible()
+    await member.page.getByTestId('leave-room').click()
+    await member.page.getByTestId('leave-yes').click()
+    await expect(member.page.getByTestId('left')).toBeVisible()
+
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Rude Mallory Suspended')
+    await openAdmin(admin.page)
+    await openMember(admin.page, 'Mallory')
+    await admin.page.getByTestId('clear-profile').click()
+    await expect(admin.page.getByTestId('clear-profile')).toHaveCount(0)
+    await admin.page.getByTestId('member-back').click()
+    await backToChat(admin.page)
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Mallory Suspended')
+    await expect(admin.page.getByTestId('message').getByTestId('avatar')).toHaveText('M')
+  })
+
+  test('the owner replaces the name given at the start with a display name', async ({ device }) => {
     const admin = await device()
     await openRoomWithPassphrase(admin, 'Named', PASSPHRASE)
     const link = await inviteMember(admin.page, 'Hana')
@@ -136,14 +187,14 @@ test.describe('profile', () => {
     const member = await device()
     await join(member, link, PASSPHRASE)
     await sendMessage(admin.page, 'Welcome')
-    await expect(member.page.getByTestId('message-sender')).toHaveText('No username')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('Owner')
 
     await openSettings(admin.page)
-    await expect(admin.page.getByTestId('profile').getByTestId('avatar')).toHaveText('?')
+    await expect(admin.page.getByTestId('profile').getByTestId('avatar')).toHaveText('O')
     await admin.page.getByTestId('display-name').fill('\u9234\u6728')
     await admin.page.getByTestId('display-name').press('Enter')
     await expect(admin.page.getByTestId('profile-saved')).toBeVisible()
-    await expect(member.page.getByTestId('message-sender')).toHaveText('\u9234\u6728')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('\u9234\u6728 Owner')
     await expect(member.page.getByTestId('avatar')).toHaveText('\u9234')
   })
 })

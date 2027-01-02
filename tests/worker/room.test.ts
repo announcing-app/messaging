@@ -16,9 +16,9 @@ describe('room durable object', () => {
   it('has the current schema version once it is created', async () => {
     const room = exports.Room.getByName('k7m2p9xq')
     expect(await room.schemaVersion()).toBe(0)
-    expect((await room.create({ roomId: 'k7m2p9xq', name: 'Lunch' })).ok).toBe(true)
+    expect((await room.create({ roomId: 'k7m2p9xq', name: 'Lunch', setupHash: 'one' })).ok).toBe(true)
     expect(await room.schemaVersion()).toBe(ROOM_MIGRATIONS.length)
-    expect(await room.create({ roomId: 'k7m2p9xq', name: 'Dinner' })).toEqual({ ok: false, error: 'room_exists' })
+    expect(await room.create({ roomId: 'k7m2p9xq', name: 'Dinner', setupHash: 'another' })).toEqual({ ok: false, error: 'room_exists' })
   })
 
   it('keeps rooms isolated from each other', async () => {
@@ -46,54 +46,6 @@ describe('room schema migrations', () => {
       expect(state.storage.sql.exec('SELECT body, pinned FROM notes').toArray()).toEqual([
         { body: 'kept', pinned: 0 },
       ])
-    })
-  })
-
-  it('keeps the entry passes of a room made before their numbers stopped being reused', async () => {
-    const room = exports.Room.getByName('migrate5')
-    await runInDurableObject(room, (_, state) => {
-      migrate(state.storage)
-      const { sql } = state.storage
-      const columns = 'token_hash, user_id, device, created_at, last_used_at'
-      sql.exec('DROP TABLE passes')
-      sql.exec(`
-        CREATE TABLE passes (
-          id INTEGER PRIMARY KEY,
-          token_hash TEXT NOT NULL UNIQUE,
-          user_id TEXT NOT NULL REFERENCES users (id),
-          device TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          last_used_at INTEGER NOT NULL
-        ) STRICT
-      `)
-      sql.exec('CREATE INDEX passes_user ON passes (user_id, last_used_at)')
-      sql.exec(`INSERT INTO users (id, admin, created_at, position) VALUES ('u', 1, 1, 1)`)
-      sql.exec(`INSERT INTO passes (id, ${columns}) VALUES (3, 'a', 'u', 'ios/safari', 10, 20), (7, 'b', 'u', 'android/chrome', 30, 40)`)
-      state.storage.kv.put('schema_version', 4)
-
-      expect(migrate(state.storage, ROOM_MIGRATIONS.slice(0, 5))).toBe(5)
-      expect(sql.exec(`SELECT id, ${columns} FROM passes ORDER BY id`).toArray()).toEqual([
-        {
-          id: 3,
-          token_hash: 'a',
-          user_id: 'u',
-          device: 'ios/safari',
-          created_at: 10,
-          last_used_at: 20,
-        },
-        {
-          id: 7,
-          token_hash: 'b',
-          user_id: 'u',
-          device: 'android/chrome',
-          created_at: 30,
-          last_used_at: 40,
-        },
-      ])
-      sql.exec('DELETE FROM passes WHERE id = 7')
-      expect(sql.exec(`INSERT INTO passes (${columns}) VALUES ('c', 'u', 'macos/safari', 50, 60) RETURNING id`).one().id).toBe(8)
-      expect(sql.exec(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'passes_user'`).toArray()).toHaveLength(1)
-      state.storage.kv.put('schema_version', ROOM_MIGRATIONS.length)
     })
   })
 

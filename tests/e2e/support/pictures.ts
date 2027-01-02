@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test'
+import type { BrowserContext, Locator, Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect } from '@playwright/test'
 
@@ -91,9 +91,23 @@ export async function look(image: Locator, points: [number, number][]) {
   }, points)
 }
 
+export async function keepFiles(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const files = new Map<string, Blob>()
+    const create = URL.createObjectURL.bind(URL)
+    URL.createObjectURL = (file: Blob) => {
+      const url = create(file)
+      files.set(url, file)
+      return url
+    }
+    Object.assign(window, { __files: files })
+  })
+}
+
 export async function fileOf(image: Locator): Promise<{ type: string, bytes: Buffer }> {
   const { type, encoded } = await image.evaluate(async (element: HTMLImageElement) => {
-    const blob = await (await fetch(element.src)).blob()
+    const { __files: files } = window as unknown as { __files: Map<string, Blob> }
+    const blob = files.get(element.src)!
     let binary = ''
     for (const byte of new Uint8Array(await blob.arrayBuffer()))
       binary += String.fromCharCode(byte)

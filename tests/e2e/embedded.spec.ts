@@ -16,7 +16,7 @@ test.describe('a page that was opened inside another app', () => {
     await asApp(line.context, 'line')
     await line.page.goto(link)
     await expect(line.page.getByTestId('open-in-browser')).toHaveAttribute('data-way', 'line')
-    await expect(line.page.getByTestId('open-in-browser')).toContainText('passkeys may not work')
+    await expect(line.page.getByTestId('open-in-browser')).toContainText('Passkeys may not work here')
     expect(await horizontalOverflow(line.page)).toBe(0)
     const outside = new URL((await line.page.getByTestId('open-outside').getAttribute('href'))!)
     expect(outside.searchParams.get('openExternalBrowser')).toBe('1')

@@ -7,7 +7,7 @@
   import Devices from './Devices.svelte'
   import Notice from './Notice.svelte'
 
-  const { member, self, busy, canInvite, onBack, onRename, onInvite, onRevokeInvite, onRole, onSuspend, onRevokePass }: {
+  const { member, self, busy, canInvite, onBack, onRename, onInvite, onRevokeInvite, onRole, onSuspend, onClear, onRevokePass }: {
     member: Member
     self: boolean
     busy: boolean
@@ -18,6 +18,7 @@
     onRevokeInvite: () => void
     onRole: (admin: boolean) => void
     onSuspend: () => void
+    onClear: () => void
     onRevokePass: (passId: number) => void
   } = $props()
 
@@ -53,7 +54,7 @@
   <form onsubmit={rename}>
     <label>
       <span>{m.invite_name_label()}</span>
-      <input type='text' bind:value={name} data-testid='rename-input' autocomplete='off' required />
+      <input spellcheck='false' writingsuggestions='false' type='text' bind:value={name} data-testid='rename-input' autocomplete='off' required />
     </label>
     {#if nameProblem}
       <Notice>{m.invite_name_invalid({ max: MEMBER_NAME_MAX_LENGTH })}</Notice>
@@ -83,6 +84,9 @@
     {#if confirming === 'invite'}
       <div class='confirm' data-testid='reinvite-confirm'>
         <p>{inviteWarning()}</p>
+        {#if member.admin}
+          <p data-testid='reinvite-admin'>{m.reinvite_admin_warning()}</p>
+        {/if}
         <button type='button' data-testid='reinvite-yes' disabled={busy} onclick={onInvite}>{m.reinvite_confirm()}</button>
         <button type='button' class='secondary' data-testid='reinvite-no' onclick={() => confirming = undefined}>{m.cancel()}</button>
       </div>
@@ -110,7 +114,15 @@
 {#if member.status === 'active'}
   <section>
     <h3>{m.devices_title()}</h3>
-    <Devices passes={member.passes} {busy} onRevoke={onRevokePass} />
+    <Devices passes={member.passes} {busy} onRevoke={pass => onRevokePass(pass.id)} />
+  </section>
+{/if}
+
+{#if !self && (member.displayName !== undefined || member.icon)}
+  <section>
+    <h3>{m.member_profile_title()}</h3>
+    <p>{m.member_profile_body()}</p>
+    <button type='button' class='secondary' data-testid='clear-profile' disabled={busy} onclick={onClear}>{m.member_profile_clear()}</button>
   </section>
 {/if}
 

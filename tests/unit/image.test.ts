@@ -61,24 +61,25 @@ describe('a sealed image', () => {
 
 describe('what is known about an image', () => {
   const info = { width: 2048, height: 1536, type: 'image/webp' } as const
+  const at = 1798848000000
 
   it('is sealed like a message, and always has the same length', async () => {
     const key = await master()
-    for (const value of [
+    for (const image of [
       info,
       { width: 1, height: 1, type: 'image/jpeg' } as const,
     ]) {
-      const sealed = await sealImageInfo(key, binding, value)
+      const sealed = await sealImageInfo(key, binding, { image, at })
       expect(sealed).toMatch(SEALED_MESSAGE_PATTERN)
-      expect(sealed).toHaveLength(124)
-      expect(await openImageInfo(key, binding, sealed)).toEqual(value)
+      expect(sealed).toHaveLength(210)
+      expect(await openImageInfo(key, binding, sealed)).toEqual({ image, at })
     }
   })
 
   it('is not taken for text, and text is not taken for it', async () => {
     const key = await master()
-    await expect(openMessage(key, binding, await sealImageInfo(key, binding, info))).rejects.toThrow(/Malformed/)
-    await expect(openImageInfo(key, binding, await sealMessage(key, binding, { text: 'hello' }))).rejects.toThrow(/Malformed/)
+    await expect(openMessage(key, binding, await sealImageInfo(key, binding, { image: info, at }))).rejects.toThrow(/Malformed/)
+    await expect(openImageInfo(key, binding, await sealMessage(key, binding, { text: 'hello', at }))).rejects.toThrow(/Malformed/)
   })
 
   it('names one of the two types an image can have, and a plausible size', async () => {
@@ -94,21 +95,22 @@ describe('what is known about an image', () => {
       { ...info, height: '5' },
       { ...info, height: 10_001 },
     ])
-      await expect(openImageInfo(key, binding, await sealContent(key, binding, { image })), JSON.stringify(image)).rejects.toThrow(/Malformed/)
+      await expect(openImageInfo(key, binding, await sealContent(key, binding, { image, at } as { at: number })), JSON.stringify(image)).rejects.toThrow(/Malformed/)
     const later = await sealContent(key, binding, {
       image: { ...info, later: 1 },
+      at,
       later: 2,
-    })
-    expect(await openImageInfo(key, binding, later)).toEqual(info)
+    } as { at: number })
+    expect(await openImageInfo(key, binding, later)).toEqual({ image: info, at })
   })
 
   it('uses the documented layout', async () => {
-    const json = '{"image":{"width":2048,"height":1536,"type":"image/webp"}}'
-    const sealed = Buffer.from(await sealImageInfo(await master(), binding, info), 'base64url')
+    const json = '{"image":{"width":2048,"height":1536,"type":"image/webp"},"at":1798848000000}'
+    const sealed = Buffer.from(await sealImageInfo(await master(), binding, { image: info, at }), 'base64url')
     expect(decrypt(sealed, 'message')).toEqual(Buffer.concat([
       Buffer.from(json),
       Buffer.from([0x80]),
-      Buffer.alloc(64 - json.length - 1),
+      Buffer.alloc(128 - json.length - 1),
     ]))
   })
 })
