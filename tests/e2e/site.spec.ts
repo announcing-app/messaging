@@ -30,6 +30,35 @@ test.describe('pages', () => {
     await expect(page.getByTestId('base')).toBeVisible()
   })
 
+  test('the app loads by itself once its files are there, when they were not at first', async ({ page }) => {
+    let missing = 2
+    await page.route(/\/assets\/.*\.js$/, async (route) => {
+      if (missing-- > 0)
+        await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Messaging</title>' })
+      else
+        await route.continue()
+    })
+    await page.goto(site.base)
+    await expect(page.getByTestId('base')).toBeVisible({ timeout: 10_000 })
+    expect(missing).toBe(-1)
+    await expect.poll(() => page.evaluate(() => sessionStorage.length)).toBe(0)
+  })
+
+  test('the app does not reload for ever when a file stays away', async ({ page }) => {
+    await page.clock.install()
+    let loads = 0
+    page.on('load', () => loads++)
+    await page.route(/\/assets\/.*\.css$/, route => route.fulfill({ status: 200, contentType: 'text/html', body: '' }))
+    await page.goto(site.base)
+    for (const expected of [2, 3, 4]) {
+      await page.clock.runFor(10_000)
+      await expect.poll(() => loads).toBe(expected)
+    }
+    await page.clock.runFor(60_000)
+    await expect(page.getByTestId('base')).toBeVisible()
+    expect(loads).toBe(4)
+  })
+
   test('a host below a room is not a site', async ({ page }) => {
     test.skip(site.external, 'needs a wildcard for a second level of subdomains')
     await page.goto(site.room('deeper.k7m2p9xq'))

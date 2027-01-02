@@ -12,7 +12,7 @@ description: Run this project's lint, type checks, unit tests, Workers runtime t
 | Step | Command | What it covers |
 | --- | --- | --- |
 | Lint and format | `pnpm lint` | ESLint over code, JSON, YAML and Markdown |
-| Types | `pnpm typecheck` | Regenerates Worker types and Paraglide output, then checks the client, Worker and Node programs |
+| Types | `pnpm typecheck` | Regenerates Worker types and Paraglide output, then checks the client, service worker, Worker and Node programs |
 | Unit and Workers tests | `pnpm test` | `tests/unit` in Node, `tests/worker` inside the Workers runtime |
 | End to end | `pnpm e2e` | Builds, serves the build on port 4173 with fresh state, and runs `tests/e2e` in headless Chromium at a phone viewport |
 
@@ -30,9 +30,10 @@ A change is verified only when `pnpm check` passes as a whole. Report a failure 
 
 ### Types
 
-`pnpm typecheck` runs three programs. The path in the error shows which one failed, and errors about missing globals usually mean the file is in the wrong program:
+`pnpm typecheck` runs four programs. The path in the error shows which one failed, and errors about missing globals usually mean the file is in the wrong program:
 
 - `src/client` and `.svelte` files: browser globals, checked by `svelte-check`.
+- `src/client/sw.ts` and what it imports: service worker globals, checked with `tsconfig.sw.json`. A module that both the page and the service worker use has to pass in both.
 - `src/worker`, `tests/worker`, `cloudflare.config.ts`: Workers runtime globals. `Env` comes from `.cloudflare/types/index.d.ts`, which `pnpm gen` writes from `cloudflare.config.ts`.
 - Config files, `tests/unit`, `tests/e2e`, `tests/support`: Node and DOM globals.
 
@@ -58,6 +59,12 @@ To inspect a trace without a browser, unzip it into the scratch directory. `test
 The server output appears in the test run with a `[WebServer]` prefix. A failure before any test starts is usually the build or the local D1 migration. Run the commands from `playwright.config.ts` by hand to see it.
 
 Rooms are on subdomains of `app.localhost`, and the local servers listen only on `127.0.0.1`. Chromium handles this by itself. Other clients may resolve the name to `::1` or not at all, so from a script connect to `127.0.0.1` and set the `Host` header. With curl, use `--resolve <host>:<port>:127.0.0.1`.
+
+### Notification tests
+
+- `push.texts()` is empty: look for `Push to 127.0.0.1 ended with` in the `[WebServer]` output. Nothing there means that no push was sent (the member had read the message, or has no subscription).
+- `pushServer.service.problems` lists what the push service of the tests refused, and why.
+- In `tests/worker`, an alarm runs by the real clock. After moving the fake clock ahead, run it with `runDurableObjectAlarm`.
 
 ### Passkey tests
 
