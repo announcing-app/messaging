@@ -115,14 +115,20 @@ export class Browser {
   }
 }
 
-export async function createRoom(browser: Browser, name = 'Test room', location = 'apac'): Promise<CreateRoomResponse> {
-  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name, location })
-  if (reply.status !== 201)
-    throw new Error(`Room creation failed with ${reply.status}`)
-  return reply.body
+export interface TestRoom {
+  roomId: string
+  setupToken: string
 }
 
-export async function setUp(browser: Browser, authenticator: SoftAuthenticator, room: CreateRoomResponse): Promise<Reply<SetupFinishResponse>> {
+export async function createRoom(browser: Browser, name = 'Test room', location = 'apac'): Promise<TestRoom> {
+  const setupToken = randomToken()
+  const reply = await browser.post<CreateRoomResponse>(`${BASE_ORIGIN}/api/rooms`, { name, location, setupToken })
+  if (reply.status !== 201)
+    throw new Error(`Room creation failed with ${reply.status}`)
+  return { roomId: reply.body.roomId, setupToken }
+}
+
+export async function setUp(browser: Browser, authenticator: SoftAuthenticator, room: TestRoom): Promise<Reply<SetupFinishResponse>> {
   const origin = roomOrigin(room.roomId)
   const options = await browser.post<SetupOptionsResponse>(`${origin}/api/room/setup/options`, { setupToken: room.setupToken })
   const credential = await authenticator.create(origin, options.body.options)
@@ -134,7 +140,7 @@ export async function setUp(browser: Browser, authenticator: SoftAuthenticator, 
   })
 }
 
-export async function openRoom(browser: Browser, authenticator: SoftAuthenticator, name?: string): Promise<CreateRoomResponse> {
+export async function openRoom(browser: Browser, authenticator: SoftAuthenticator, name?: string): Promise<TestRoom> {
   const room = await createRoom(browser, name)
   const reply = await setUp(browser, authenticator, room)
   if (reply.status !== 200)

@@ -2,8 +2,10 @@ import type { ApiErrorBody, AuthOptionsResponse, SetupOptionsResponse } from '..
 import { runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { randomToken } from '../../src/shared/base64url.ts'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { isValidRoomId } from '../../src/shared/subdomain.ts'
+import { REPEAT_LIFETIME } from '../../src/worker/room/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import { BASE_ORIGIN, Browser, createRoom, enter, NO_LINKS, openRoom, roomOrigin, SEALED_NAME, setUp, WRAPPED_KEY } from './support/client.ts'
 
@@ -56,15 +58,22 @@ describe('creating a room', () => {
       7,
       undefined,
     ]) {
-      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, { name, location: 'apac' })
+      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, {
+        name,
+        location: 'apac',
+        setupToken: randomToken(),
+      })
       expect(reply.status, String(name)).toBe(400)
       expect(reply.body).toEqual({ error: 'bad_request' })
     }
     expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, {
       name: '家'.repeat(40),
       location: 'apac',
+      setupToken: randomToken(),
     })).status).toBe(201)
-    expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, { name: '👨‍👩‍👧 family', location: 'apac' })).status).toBe(201)
+    for (const setupToken of [undefined, 'short', `${randomToken()}x`])
+      expect((await browser.post(`${BASE_ORIGIN}/api/rooms`, { name: 'Lunch', location: 'apac', setupToken })).status).toBe(400)
+    await createRoom(browser, '👨‍👩‍👧 family')
   })
 
   it('records the chosen region and refuses an unknown one', async () => {
@@ -78,7 +87,11 @@ describe('creating a room', () => {
       'APAC',
       7,
     ]) {
-      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, { name: 'Nowhere', location })
+      const reply = await browser.post<ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, {
+        name: 'Nowhere',
+        location,
+        setupToken: randomToken(),
+      })
       expect(reply.status, String(location)).toBe(400)
       expect(reply.body).toEqual({ error: 'bad_request' })
     }
@@ -87,7 +100,11 @@ describe('creating a room', () => {
   it('is offered only on the base domain', async () => {
     const browser = new Browser()
     const room = await createRoom(browser)
-    const reply = await browser.post<ApiErrorBody>(`${roomOrigin(room.roomId)}/api/rooms`, { name: 'Nested', location: 'apac' })
+    const reply = await browser.post<ApiErrorBody>(`${roomOrigin(room.roomId)}/api/rooms`, {
+      name: 'Nested',
+      location: 'apac',
+      setupToken: randomToken(),
+    })
     expect(reply.status).toBe(404)
   })
 
@@ -477,6 +494,7 @@ describe('entering a room', () => {
   })
 
   it('refuses a replayed or tampered assertion', async () => {
+    const start = startClock()
     const browser = new Browser()
     const authenticator = new SoftAuthenticator()
     const room = await openRoom(browser, authenticator)
@@ -486,6 +504,17 @@ describe('entering a room', () => {
     const options = await visitor.post<AuthOptionsResponse>(`${origin}/api/room/auth/options`)
     const credential = await authenticator.get(origin, options.body.options)
     expect((await visitor.post(`${origin}/api/room/auth/finish`, { credential })).status).toBe(200)
+    const altered = credential.response.signature.replace(/.$/, last => last === 'A'
+      ? 'B'
+      : 'A')
+    const variant = await new Browser().post<ApiErrorBody>(`${origin}/api/room/auth/finish`, {
+      credential: {
+        ...credential,
+        response: { ...credential.response, signature: altered },
+      },
+    })
+    expect(variant.status).toBe(400)
+    vi.setSystemTime(start + REPEAT_LIFETIME)
     const replay = await new Browser().post<ApiErrorBody>(`${origin}/api/room/auth/finish`, { credential })
     expect(replay.status).toBe(400)
     expect(replay.body).toEqual({ error: 'challenge_expired' })

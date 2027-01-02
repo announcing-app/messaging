@@ -88,6 +88,7 @@ test.describe('pages', () => {
         await page.clock.runFor(10_000)
         await expect.poll(() => loads).toBe(expected)
       }
+      await expect(page.getByTestId('base')).toBeVisible()
       await page.clock.runFor(2 * MINUTE)
       await expect(page.getByTestId('base')).toBeVisible()
       expect(loads).toBe(4)
@@ -98,6 +99,7 @@ test.describe('pages', () => {
       let loads = 0
       page.on('load', () => loads++)
       await page.goto(site.base)
+      await expect(page.getByTestId('base')).toBeVisible()
       await page.evaluate(() => new Promise((resolve) => {
         const script = document.createElement('script')
         script.onerror = resolve

@@ -16,9 +16,9 @@ describe('room durable object', () => {
   it('has the current schema version once it is created', async () => {
     const room = exports.Room.getByName('k7m2p9xq')
     expect(await room.schemaVersion()).toBe(0)
-    expect((await room.create({ roomId: 'k7m2p9xq', name: 'Lunch' })).ok).toBe(true)
+    expect((await room.create({ roomId: 'k7m2p9xq', name: 'Lunch', setupHash: 'one' })).ok).toBe(true)
     expect(await room.schemaVersion()).toBe(ROOM_MIGRATIONS.length)
-    expect(await room.create({ roomId: 'k7m2p9xq', name: 'Dinner' })).toEqual({ ok: false, error: 'room_exists' })
+    expect(await room.create({ roomId: 'k7m2p9xq', name: 'Dinner', setupHash: 'another' })).toEqual({ ok: false, error: 'room_exists' })
   })
 
   it('keeps rooms isolated from each other', async () => {

@@ -31,6 +31,7 @@ export interface SoftAuthenticatorOptions {
   synced?: boolean
   attachment?: 'platform' | 'cross-platform'
   honorsSignals?: boolean
+  counts?: boolean
 }
 
 export interface SoftCredential {
@@ -76,7 +77,6 @@ const FLAG_ATTESTED_DATA = 0x40
 
 const ES256 = -7
 const AAGUID = new Uint8Array(16)
-const SIGN_COUNT = new Uint8Array(4)
 const PRF_CONTEXT = concat(utf8('WebAuthn PRF'), Uint8Array.of(0))
 
 function derInteger(value: Uint8Array): Bytes {
@@ -106,7 +106,9 @@ export class SoftAuthenticator {
   readonly operations: Operation[] = []
   readonly signals: string[] = []
 
+  readonly #counts: boolean
   readonly #credentials = new Map<string, StoredCredential>()
+  #signatures = 0
   #order = 0
   #nextFailure: { name: AuthenticatorErrorName, operation: Operation | undefined } | undefined
 
@@ -115,6 +117,14 @@ export class SoftAuthenticator {
     this.synced = options.synced ?? true
     this.attachment = options.attachment ?? 'platform'
     this.honorsSignals = options.honorsSignals ?? true
+    this.#counts = options.counts ?? false
+  }
+
+  #signCount(): Bytes {
+    const bytes = new Uint8Array(4)
+    if (this.#counts)
+      new DataView(bytes.buffer).setUint32(0, ++this.#signatures)
+    return bytes
   }
 
   credentials(): SoftCredential[] {
@@ -213,7 +223,7 @@ export class SoftAuthenticator {
     const authenticatorData = concat(
       await sha256(utf8(rpId)),
       Uint8Array.of(this.#flags() | FLAG_ATTESTED_DATA),
-      SIGN_COUNT,
+      this.#signCount(),
       AAGUID,
       Uint8Array.of(rawId.length >> 8, rawId.length & 0xFF),
       rawId,
@@ -289,7 +299,7 @@ export class SoftAuthenticator {
     const authenticatorData = concat(
       await sha256(utf8(rpId)),
       Uint8Array.of(this.#flags()),
-      SIGN_COUNT,
+      this.#signCount(),
     )
     const clientDataJSON = utf8(JSON.stringify({
       type: 'webauthn.get',

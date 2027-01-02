@@ -171,13 +171,15 @@ describe('a room with an address of its own', () => {
   it('is never given to a new room as its first address', async () => {
     const { roomId } = await room()
     await operate({ do: 'alias', room: roomId, alias: 'k7m2p9xq' })
-    const entry = {
+    const add = (id: string) => addEntry(env.DB, {
+      id,
       location: 'apac',
+      setupHash: `setup of ${id}`,
       now: Date.now(),
-    }
-    expect(await addEntry(env.DB, { id: 'k7m2p9xq', ...entry })).toBe(false)
-    expect(await addEntry(env.DB, { id: roomId, ...entry })).toBe(false)
-    expect(await addEntry(env.DB, { id: 'w3e5r7t9', ...entry })).toBe(true)
+    })
+    expect(await add('k7m2p9xq')).toBe(false)
+    expect(await add(roomId)).toBe(false)
+    expect(await add('w3e5r7t9')).toBe(true)
   })
 })
 

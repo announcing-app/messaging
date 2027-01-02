@@ -44,7 +44,7 @@ import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
 import { networksOf } from './address.ts'
 import { admit, alertOperator, returnCode, tidyCreation } from './creation.ts'
 import { describeDevice } from './device.ts'
-import { addEntry, findEntry, forgetEntries, recallEntry, removeEntry } from './directory.ts'
+import { addEntry, findEntry, findSetup, forgetEntries, recallEntry, removeEntry } from './directory.ts'
 import { logProblem } from './log.ts'
 import { roomManifest } from './manifest.ts'
 import { runOperations, tidyOperations } from './operator.ts'
@@ -284,21 +284,42 @@ const REFUSED_STATUS = {
   day_limit: 429,
 } as const
 
-async function createRoom(c: Ctx, name: string, location: RoomLocation): Promise<CreateRoomResponse | undefined> {
+interface NewRoom {
+  name: string
+  location: RoomLocation
+  setupHash: string
+}
+
+function createObject(c: Ctx, roomId: string, { name, location, setupHash }: NewRoom) {
+  return c.executionCtx.exports.Room.getByName(roomId, { locationHint: location }).create({ roomId, name, setupHash })
+}
+
+async function createdBefore(c: Ctx, wanted: NewRoom): Promise<string | undefined> {
+  const roomId = await findSetup(c.env.DB, wanted.setupHash)
+  if (roomId)
+    await createObject(c, roomId, wanted)
+  return roomId
+}
+
+async function createRoom(c: Ctx, wanted: NewRoom): Promise<string | undefined> {
   const db = c.env.DB
   for (let attempt = 0; attempt < ROOM_ID_ATTEMPTS; attempt++) {
     const roomId = generateRoomId()
     if (!await addEntry(db, {
       id: roomId,
-      location,
+      location: wanted.location,
+      setupHash: wanted.setupHash,
       now: Date.now(),
     })) {
+      const before = await createdBefore(c, wanted)
+      if (before)
+        return before
       continue
     }
     try {
-      const created = await c.executionCtx.exports.Room.getByName(roomId, { locationHint: location }).create({ roomId, name })
+      const created = await createObject(c, roomId, wanted)
       if (created.ok)
-        return { roomId, setupToken: created.value.setupToken }
+        return roomId
     }
     catch (error) {
       logProblem('A room could not be created', error)
@@ -314,8 +335,13 @@ app.post('/api/rooms', async (c) => {
   const body = await bodyOf(c)
   const name = normalizeRoomName(body?.name)
   const location = body?.location
-  if (!name || !isLocation(location))
+  const setupToken = parseToken(body?.setupToken)
+  if (!name || !isLocation(location) || !setupToken)
     return failure(c, 'bad_request', 400)
+  const wanted = { name, location, setupHash: await hashToken(setupToken) }
+  const before = await createdBefore(c, wanted)
+  if (before)
+    return c.json<CreateRoomResponse>({ roomId: before }, 201)
 
   const settings = await readSettings(c.env.DB)
   let admission: Admission
@@ -331,21 +357,25 @@ app.post('/api/rooms', async (c) => {
     logProblem('It could not be decided who may create a room', error)
     return failure(c, 'unavailable', 503)
   }
-  if (!admission.ok)
-    return failure(c, admission.error, REFUSED_STATUS[admission.error])
+  if (!admission.ok) {
+    const meanwhile = await createdBefore(c, wanted)
+    return meanwhile
+      ? c.json<CreateRoomResponse>({ roomId: meanwhile }, 201)
+      : failure(c, admission.error, REFUSED_STATUS[admission.error])
+  }
   if (admission.limitReached) {
     const text = `${c.env.BASE_DOMAIN}: the limit of ${settings.roomsPerDay} new rooms a day has been reached. Until 00:00 UTC, rooms can be created only with a code.`
     console.warn(text)
     if (settings.alerts)
       c.executionCtx.waitUntil(alertOperator(settings.alerts, text))
   }
-  const room = await createRoom(c, name, location)
-  if (!room) {
+  const roomId = await createRoom(c, wanted)
+  if (!roomId) {
     if (admission.code)
       await returnCode(c.env.DB, admission.code)
     return failure(c, 'unavailable', 503)
   }
-  return c.json<CreateRoomResponse>(room, 201)
+  return c.json<CreateRoomResponse>({ roomId }, 201)
 })
 
 app.get('/api/rooms/:id', async (c) => {
@@ -625,6 +655,12 @@ adminAction(
   '/api/room/admin/members/suspend',
   body => parseUserId(body.userId),
   (stub, claim, userId) => stub.suspendMember({ claim, userId }),
+)
+
+adminAction(
+  '/api/room/admin/members/clear',
+  body => parseUserId(body.userId),
+  (stub, claim, userId) => stub.clearProfile({ claim, userId }),
 )
 
 adminAction(

@@ -5,7 +5,7 @@
   import { onDestroy, onMount } from 'svelte'
   import { PASSKEY_LIMIT } from '../../shared/api.ts'
   import { ApiError, wasRefused } from '../lib/api.ts'
-  import { discardPasskey, fetchPasses, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey, revokeOwnPass } from '../lib/entry.ts'
+  import { discardPasskey, fetchPasses, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey, revokeOwnPass, signOutHere } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { createPasskey, passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
@@ -162,12 +162,12 @@
   async function signOut(pass: PassSummary) {
     revoking = true
     try {
-      const rest = (await revokeOwnPass(pass.id)).passes
       if (pass.current) {
+        await signOutHere()
         onSignedOut()
         return
       }
-      passes = rest
+      passes = (await revokeOwnPass(pass.id)).passes
     }
     catch {
       message = m.error_generic()

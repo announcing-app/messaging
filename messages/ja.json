@@ -278,5 +278,8 @@
   "passkeys_unsure": "接続が切れたので、パスキーを追加できたかどうかわかりません。上の登録数で確かめてください。",
   "member_shown_as": "表示名: {name}",
   "reinvite_admin_warning": "管理者ではないメンバーとして戻ります。必要なら、そのあとで管理者にしてください。",
-  "link_used": "この Room に入ったことがあれば、パスキーで入れます。"
+  "link_used": "この Room に入ったことがあれば、パスキーで入れます。",
+  "member_profile_title": "画像と表示名",
+  "member_profile_body": "本人が決めたものです。両方を Room から消せます。",
+  "member_profile_clear": "両方を消す"
 }

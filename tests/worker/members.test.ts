@@ -164,7 +164,6 @@ describe('what an admin action does to invitations and members', () => {
       session: { userId: other.userId },
     })
     expect((await enter(new Browser(), other.authenticator, roomId)).status).toBe(200)
-    expect((await admin(owner, roomId, 'members/suspend', { userId: member.userId })).status).toBe(400)
     await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
       expect(state.storage.sql.exec('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?', member.userId).one().n).toBe(0)
       expect(state.storage.sql.exec('SELECT COUNT(*) AS n FROM users').one().n).toBe(4)

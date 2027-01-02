@@ -95,6 +95,11 @@ export async function renameMember(roomId: string, userId: string, name: string)
   return await view(roomId, await post<AdminState>('/api/room/admin/members/rename', body))
 }
 
+export async function clearProfile(roomId: string, userId: string): Promise<AdminView> {
+  const body: MemberRequest = { userId }
+  return await view(roomId, await post<AdminState>('/api/room/admin/members/clear', body))
+}
+
 export async function suspendMember(roomId: string, userId: string): Promise<AdminView> {
   const body: MemberRequest = { userId }
   return await view(roomId, await post<AdminState>('/api/room/admin/members/suspend', body))
