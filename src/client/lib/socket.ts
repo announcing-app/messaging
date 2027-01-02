@@ -32,6 +32,7 @@ export function openConnection(handlers: {
   let ready = false
   let stopped = false
   let attempts = 0
+  let stalls = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let pingTimer: ReturnType<typeof setInterval> | undefined
   let pongTimer: ReturnType<typeof setTimeout> | undefined
@@ -82,10 +83,13 @@ export function openConnection(handlers: {
   function expectAnswer(within = ANSWER_TIMEOUT) {
     answerTimer ??= setTimeout(() => {
       answerTimer = undefined
-      if (socket?.bufferedAmount)
+      if (socket?.bufferedAmount) {
         expectAnswer()
-      else
-        lost()
+        return
+      }
+      if (!ready)
+        stalls++
+      lost()
     }, within)
   }
 
@@ -99,7 +103,9 @@ export function openConnection(handlers: {
     if (stopped)
       return
     handlers.onState('connecting')
-    const rev = handlers.rev()
+    const rev = stalls > 0
+      ? 0
+      : handlers.rev()
     const url = new URL('/api/room/socket', location.href)
     url.protocol = location.protocol === 'https:'
       ? 'wss:'
@@ -113,7 +119,7 @@ export function openConnection(handlers: {
     expectAnswer()
     current.onopen = () => {
       answered()
-      expectAnswer(HELLO_TIMEOUT)
+      expectAnswer(HELLO_TIMEOUT * 2 ** Math.min(stalls, 3))
     }
     current.onclose = event => lost(reasonOf(event.code))
     current.onmessage = (event) => {
@@ -139,6 +145,7 @@ export function openConnection(handlers: {
       if (frame.t === 'hello') {
         ready = true
         attempts = 0
+        stalls = 0
         pingTimer ??= setInterval(ping, PING_INTERVAL)
         handlers.onState('open')
       }

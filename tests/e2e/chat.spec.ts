@@ -351,23 +351,35 @@ test.describe('talking', () => {
     const owner = await device()
     const { page } = owner
     await openRoom(owner, 'Stalled')
+    await sendMessage(page, 'still here')
     await page.clock.install()
-    let connections = 0
+    const knows: boolean[] = []
+    let cut: (() => Promise<void>) | undefined
     await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
-      connections++
-      if (connections > 1)
+      knows.push(new URL(route.url()).searchParams.has('rev'))
+      if (knows.length === 1)
+        cut = () => route.close({ code: 4000 })
+      if (knows.length !== 2 && knows.length !== 3)
         route.connectToServer()
     })
     await page.reload()
-    await expect(page.getByTestId('chat-loading')).toBeVisible()
-    await expect.poll(() => connections).toBe(1)
-    await page.clock.fastForward(60_000)
-    expect(connections).toBe(1)
-    await page.clock.fastForward(30_000)
-    await page.clock.fastForward(1000)
     await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
-    await expect(page.getByTestId('chat-empty')).toBeVisible()
-    expect(connections).toBe(2)
+    await cut!()
+    await page.clock.fastForward(1000)
+    await expect.poll(() => knows).toEqual([false, true])
+    await page.clock.fastForward(80_000)
+    expect(knows).toHaveLength(2)
+    await page.clock.fastForward(11_000)
+    await page.clock.fastForward(1000)
+    await expect.poll(() => knows).toEqual([false, true, false])
+    await page.clock.fastForward(120_000)
+    await page.clock.fastForward(5000)
+    expect(knows).toHaveLength(3)
+    await page.clock.fastForward(56_000)
+    await page.clock.fastForward(5000)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await expect(texts(page)).toHaveText(['still here'])
+    expect(knows).toHaveLength(4)
   })
 
   test('an open page moves on to a new version in a quiet moment, not while somebody is writing', async ({ device }) => {

@@ -6,7 +6,7 @@
   import { normalizeRoomName, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { randomToken } from '../../shared/base64url.ts'
   import { LOCATIONS } from '../../shared/location.ts'
-  import { errorCode, post } from '../lib/api.ts'
+  import { errorCode, postUntilAnswered } from '../lib/api.ts'
   import { findRoom } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
@@ -124,7 +124,7 @@
         code: givenCode || undefined,
         challenge: token,
       }
-      const { roomId } = await post<CreateRoomResponse>('/api/rooms', body)
+      const { roomId } = await postUntilAnswered<CreateRoomResponse>('/api/rooms', body)
       const address = `${roomUrl(roomId)}#setup=${setupToken}`
       setupToken = randomToken()
       location.assign(address)

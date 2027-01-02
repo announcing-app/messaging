@@ -1,5 +1,27 @@
-const LONG_RUN = /[^\s\p{M}\p{Cf}\u2E80-\uDFFF\uF900-\uFFFF\u{10000}-\u{10FFFF}]{100,}/gu
+const LONG_RUN = /[^\p{White_Space}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Emoji_Presentation}]{100,}/gu
+const ATTACHED = /^[\p{M}\p{Cf}]$/u
+const JOINER = '\u200D'
 const PIECE = 50
+const LONGEST_PIECE = 200
+
+function cut(run: string): string[] {
+  const result: string[] = []
+  let piece = ''
+  let length = 0
+  let before = ''
+  for (const character of run) {
+    if (length >= LONGEST_PIECE || (length >= PIECE && before !== JOINER && !ATTACHED.test(character))) {
+      result.push(piece)
+      piece = ''
+      length = 0
+    }
+    piece += character
+    length++
+    before = character
+  }
+  result.push(piece)
+  return result
+}
 
 export function pieces(text: string): string[] {
   const result: string[] = []
@@ -7,8 +29,7 @@ export function pieces(text: string): string[] {
   for (const { index, 0: run } of text.matchAll(LONG_RUN)) {
     if (index > position)
       result.push(text.slice(position, index))
-    for (let start = 0; start < run.length; start += PIECE)
-      result.push(run.slice(start, start + PIECE))
+    result.push(...cut(run))
     position = index + run.length
   }
   if (position < text.length || result.length === 0)

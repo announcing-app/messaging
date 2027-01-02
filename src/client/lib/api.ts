@@ -1,6 +1,7 @@
 import type { ApiErrorCode } from '../../shared/api.ts'
 
 export const ANSWER_TIMEOUT = 60_000
+const REPEAT_DELAYS = [500, 1500]
 
 export class ApiError extends Error {
   override readonly name = 'ApiError'
@@ -87,10 +88,11 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return await read(await request(path, {
+  const response = await request(path, {
     signal: AbortSignal.timeout(ANSWER_TIMEOUT),
     ...init,
-  })) as T
+  })
+  return await response.json() as T
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -103,6 +105,20 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+}
+
+export async function postUntilAnswered<T>(path: string, body: unknown): Promise<T> {
+  for (const delay of REPEAT_DELAYS) {
+    try {
+      return await post<T>(path, body)
+    }
+    catch (error) {
+      if (!(error instanceof TypeError))
+        throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+  return await post<T>(path, body)
 }
 
 export async function postForm<T>(path: string, form: FormData, signal: AbortSignal): Promise<T> {
