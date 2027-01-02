@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './support/fixtures.ts'
-import { answerPassphrase, backToChat, createRoom, inviteMember, openAdmin, openRoom, openRoomWithPassphrase } from './support/flows.ts'
+import { answerPassphrase, createRoom, inviteMember, join, openAdmin, openRoom, openRoomWithPassphrase, setPassphrase } from './support/flows.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -14,10 +14,11 @@ async function repeatRequests(page: Page, path: string): Promise<void> {
 }
 
 test.describe('a request that the browser sends again by itself, because the answer was lost,', () => {
-  test('sets up the room once', async ({ device }) => {
+  test('creates and sets up the room once', async ({ device }) => {
     const { page, authenticator } = await device()
-    const room = await createRoom(page, 'Echo')
+    await repeatRequests(page, '**/api/rooms')
     await repeatRequests(page, '**/api/room/setup/finish')
+    const room = await createRoom(page, 'Echo')
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('home')).toBeVisible()
     expect(authenticator.credentials()).toHaveLength(1)
@@ -26,6 +27,41 @@ test.describe('a request that the browser sends again by itself, because the ans
     await page.goto(room.url)
     await page.getByTestId('enter-room').click()
     await expect(page.getByTestId('home')).toBeVisible()
+  })
+
+  test('lets a member in once, and out once', async ({ device }) => {
+    const owner = await device()
+    const room = await openRoom(owner, 'Echo')
+    const { page } = owner
+    await repeatRequests(page, '**/api/room/auth/finish')
+    await repeatRequests(page, '**/api/room/passes/revoke')
+    await openAdmin(page)
+    await page.getByTestId('open-member').click()
+    await expect(page.getByTestId('device')).toHaveCount(1)
+    await page.goto(room.url)
+    await expect(page.getByTestId('home')).toBeVisible()
+    await page.getByTestId('open-settings').click()
+    await page.getByTestId('sign-out-here').click()
+    await expect(page.getByTestId('enter')).toBeVisible()
+    await page.getByTestId('enter-room').click()
+    await expect(page.getByTestId('home')).toBeVisible()
+    await page.reload()
+    await expect(page.getByTestId('home')).toBeVisible()
+  })
+
+  test('makes way for the person who was invited', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Echo', PASSPHRASE)
+    const forHana = await inviteMember(admin.page, 'Hana')
+    const forBen = await inviteMember(admin.page, 'Ben')
+    const shared = await device()
+    await join(shared, forHana, PASSPHRASE)
+    const { page } = shared
+    await page.goto('about:blank')
+    await repeatRequests(page, '**/api/room/passes/revoke')
+    await page.goto(forBen)
+    await page.getByTestId('clash-change').click()
+    await expect(page.getByTestId('join')).toHaveAttribute('data-phase', 'passphrase')
   })
 
   test('lets the invited person join once', async ({ device }) => {
@@ -66,8 +102,8 @@ test.describe('a request that the browser sends again by itself, because the ans
   })
 })
 
-test.describe('the same link in two tabs', () => {
-  test('does not cost the passkey of the person who was invited', async ({ device }) => {
+test.describe('the same link, open twice,', () => {
+  test('leads into the room in every tab, as soon as one of them has joined', async ({ device }) => {
     const admin = await device()
     await openRoomWithPassphrase(admin, 'Twins', PASSPHRASE)
     const link = await inviteMember(admin.page, 'Hana')
@@ -79,32 +115,83 @@ test.describe('the same link in two tabs', () => {
       await expect(page.getByTestId('create-passkey')).toBeEnabled()
     }
     await guest.page.getByTestId('create-passkey').click()
-    await expect(guest.page.getByTestId('home')).toBeVisible()
-    await other.getByTestId('create-passkey').click()
-    await expect(other.getByTestId('notice')).toContainText('This invitation can no longer be used.')
+    for (const page of [guest.page, other]) {
+      await expect(page.getByTestId('home')).toBeVisible()
+      expect(new URL(page.url()).hash).toBe('')
+    }
     expect(guest.authenticator.operations).toEqual(['create'])
-    await other.getByTestId('link-used').click()
-    await expect(other.getByTestId('home')).toBeVisible()
-    expect(new URL(other.url()).hash).toBe('')
+  })
+
+  test('does not cost the passkey of the person who was invited', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Twins', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    const phone = await device()
+    const tablet = await device({ authenticator: phone.authenticator })
+    for (const { page } of [phone, tablet]) {
+      await page.goto(link)
+      await answerPassphrase(page, PASSPHRASE)
+      await expect(page.getByTestId('create-passkey')).toBeEnabled()
+    }
+    await phone.page.getByTestId('create-passkey').click()
+    await expect(phone.page.getByTestId('home')).toBeVisible()
+    await tablet.page.getByTestId('create-passkey').click()
+    await expect(tablet.page.getByTestId('notice')).toContainText('This invitation can no longer be used.')
+    expect(phone.authenticator.operations).toEqual(['create'])
+    await tablet.page.getByTestId('link-used').click()
+    await tablet.page.getByTestId('enter-room').click()
+    await expect(tablet.page.getByTestId('home')).toBeVisible()
   })
 
   test('does not cost the passkey of the only admin', async ({ device }) => {
-    const owner = await device()
-    const room = await createRoom(owner.page, 'Twins')
-    const other = await owner.context.newPage()
-    await other.goto(room.setupUrl)
-    await other.getByTestId('own-name').fill('Owner')
-    await owner.page.getByTestId('create-passkey').click()
-    await expect(owner.page.getByTestId('home')).toBeVisible()
-    await other.getByTestId('create-passkey').click()
-    await expect(other.getByTestId('notice')).toContainText('This setup link can no longer be used.')
-    expect(owner.authenticator.operations).toEqual(['create'])
-    await owner.context.clearCookies()
-    await other.getByTestId('link-used').click()
-    await other.getByTestId('enter-room').click()
-    await expect(other.getByTestId('home')).toBeVisible()
-    await openAdmin(other)
-    await backToChat(other)
+    const phone = await device()
+    const room = await createRoom(phone.page, 'Twins')
+    const tablet = await device({ authenticator: phone.authenticator })
+    await tablet.page.goto(room.setupUrl)
+    await tablet.page.getByTestId('own-name').fill('Owner')
+    await phone.page.getByTestId('create-passkey').click()
+    await expect(phone.page.getByTestId('home')).toBeVisible()
+    await tablet.page.getByTestId('create-passkey').click()
+    await expect(tablet.page.getByTestId('notice')).toContainText('This setup link can no longer be used.')
+    expect(phone.authenticator.operations).toEqual(['create'])
+    await tablet.page.getByTestId('link-used').click()
+    await tablet.page.getByTestId('enter-room').click()
+    await expect(tablet.page.getByTestId('home')).toBeVisible()
+  })
+
+  test('is looked up again before a passkey is created, but not between a prompt and the next try', async ({ device }) => {
+    const { page, authenticator } = await device()
+    const asked: string[] = []
+    page.on('request', (request) => {
+      if (/\/(?:setup|invite)\/(?:options|open)$/.test(request.url()))
+        asked.push(new URL(request.url()).pathname)
+    })
+    await createRoom(page, 'Twice')
+    expect(asked).toHaveLength(1)
+    authenticator.failNext('NotAllowedError', 'create')
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('notice')).toContainText('The passkey was not used')
+    expect(asked).toHaveLength(2)
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('home')).toBeVisible()
+    expect(asked).toHaveLength(2)
+
+    await openAdmin(page)
+    await setPassphrase(page, PASSPHRASE)
+    const link = await inviteMember(page, 'Hana')
+    const guest = await device()
+    guest.page.on('request', (request) => {
+      if (request.url().endsWith('/invite/open'))
+        asked.push('guest')
+    })
+    await guest.page.goto(link)
+    await answerPassphrase(guest.page, PASSPHRASE)
+    guest.authenticator.failNext('NotAllowedError', 'create')
+    await guest.page.getByTestId('create-passkey').click()
+    await expect(guest.page.getByTestId('notice')).toContainText('The passkey was not used')
+    await guest.page.getByTestId('create-passkey').click()
+    await expect(guest.page.getByTestId('home')).toBeVisible()
+    expect(asked.filter(path => path === 'guest')).toHaveLength(2)
   })
 })
 

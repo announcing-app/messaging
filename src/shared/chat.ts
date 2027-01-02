@@ -19,8 +19,10 @@ export const CLOSE_CODES = {
   replaced: 4409,
   deleted: 4410,
   moved: 4421,
+  slow_down: 1013,
 } as const
 export type CloseReason = keyof typeof CLOSE_CODES
+export type EndReason = Exclude<CloseReason, 'slow_down'>
 
 export const DELETION_NOTICES = ['unjoined', 'idle'] as const
 export type DeletionNotice = typeof DELETION_NOTICES[number]

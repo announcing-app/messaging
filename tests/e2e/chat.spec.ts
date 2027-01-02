@@ -318,6 +318,58 @@ test.describe('talking', () => {
     expect(connections).toBe(2)
   })
 
+  test('somebody who wrote too much at once goes on after a while', async ({ device }) => {
+    const owner = await device()
+    const { page } = owner
+    await openRoom(owner, 'Flood')
+    await page.clock.install()
+    let connections = 0
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      connections++
+      const server = route.connectToServer()
+      const refuses = connections === 1
+      route.onMessage((data) => {
+        if (refuses && String(data).startsWith('{"t":"send"'))
+          route.send(JSON.stringify({ t: 'closed', reason: 'slow_down' }))
+        else
+          server.send(data)
+      })
+    })
+    await page.reload()
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await page.getByTestId('message-input').fill('one too many')
+    await page.getByTestId('send').click()
+    await expect(page.getByTestId('reconnecting')).toBeVisible()
+    await page.clock.fastForward(14_000)
+    expect(connections).toBe(1)
+    await page.clock.fastForward(12_000)
+    await expect(page.getByTestId('message')).toHaveAttribute('data-state', 'sent')
+    expect(connections).toBe(2)
+  })
+
+  test('a connection that stalls before the room has answered is given up', async ({ device }) => {
+    const owner = await device()
+    const { page } = owner
+    await openRoom(owner, 'Stalled')
+    await page.clock.install()
+    let connections = 0
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      connections++
+      if (connections > 1)
+        route.connectToServer()
+    })
+    await page.reload()
+    await expect(page.getByTestId('chat-loading')).toBeVisible()
+    await expect.poll(() => connections).toBe(1)
+    await page.clock.fastForward(60_000)
+    expect(connections).toBe(1)
+    await page.clock.fastForward(30_000)
+    await page.clock.fastForward(1000)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await expect(page.getByTestId('chat-empty')).toBeVisible()
+    expect(connections).toBe(2)
+  })
+
   test('an open page moves on to a new version in a quiet moment, not while somebody is writing', async ({ device }) => {
     const owner = await device()
     const { page } = owner
@@ -507,6 +559,20 @@ test.describe('talking', () => {
     await expect(admin.page.getByTestId('home')).toHaveAttribute('data-link', 'open')
     await sendMessage(admin.page, 'removed, thanks')
     await expect(texts(member.page)).toHaveText(['An admin deleted this message.', 'removed, thanks'])
+  })
+
+  test('a very long word is shown as it was written, also in a link', async ({ device }) => {
+    const { admin, member } = await roomOfTwo(device, 'Laughter')
+    const address = `https://example.com/${'w'.repeat(300)}`
+    await sendMessage(member.page, 'w'.repeat(400))
+    await sendMessage(member.page, `see ${address} please`)
+    await expect(texts(admin.page)).toHaveText([
+      'w'.repeat(400),
+      `see ${address} please`,
+    ])
+    await expect(texts(admin.page).getByRole('link')).toHaveAttribute('href', address)
+    await expect(texts(admin.page).getByRole('link')).toHaveText(address)
+    expect(await horizontalOverflow(admin.page)).toBe(0)
   })
 
   test('a web address in a message is a link that opens elsewhere, and nothing else is', async ({ device }) => {

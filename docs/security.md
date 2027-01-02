@@ -35,7 +35,7 @@ There are no accounts. Every member has a passkey for each room, and the server 
 
 Members can choose a display name. Everybody sees the username that an admin gave them next to it, so that nobody can pass for somebody else.
 
-After that, the browser holds an entry pass: a random value in a cookie that scripts cannot read and that is sent only to this one room. The server stores a hash of it. A member has at most ten, can see them in the settings, and can end each of them, also the one of the browser in front of them. Admins can end those of others. What an admin does, and adding a passkey, needs a confirmation with a passkey that is not older than ten minutes.
+After that, the browser holds an entry pass: a secret value in a cookie that scripts cannot read and that is sent only to this one room. The server stores a hash of it. A member has at most ten, can see them in the settings, and can end each of them, also the one of the browser in front of them. Admins can end those of others. What an admin does, and adding a passkey, needs a confirmation with a passkey that is not older than ten minutes.
 
 ## Invitations
 

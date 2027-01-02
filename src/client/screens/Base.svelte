@@ -4,6 +4,7 @@
   import type { Challenge } from '../lib/turnstile.ts'
   import { untrack } from 'svelte'
   import { normalizeRoomName, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
+  import { randomToken } from '../../shared/base64url.ts'
   import { LOCATIONS } from '../../shared/location.ts'
   import { errorCode, post } from '../lib/api.ts'
   import { findRoom } from '../lib/entry.ts'
@@ -57,6 +58,7 @@
   let challengeMissing = $state(false)
   let token = $state<string>()
   let challenge: Challenge | undefined
+  let setupToken = randomToken()
   const validName = $derived(normalizeRoomName(name))
   const givenCode = $derived(code.trim())
   const siteKey = $derived(terms.code || givenCode
@@ -118,11 +120,14 @@
       const body: CreateRoomRequest = {
         name: validName,
         location: region,
+        setupToken,
         code: givenCode || undefined,
         challenge: token,
       }
-      const room = await post<CreateRoomResponse>('/api/rooms', body)
-      location.assign(`${roomUrl(room.roomId)}#setup=${room.setupToken}`)
+      const { roomId } = await post<CreateRoomResponse>('/api/rooms', body)
+      const address = `${roomUrl(roomId)}#setup=${setupToken}`
+      setupToken = randomToken()
+      location.assign(address)
     }
     catch (error) {
       const refusal = errorCode(error)

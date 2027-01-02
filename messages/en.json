@@ -278,5 +278,8 @@
   "passkeys_unsure": "The connection was lost, so it is not certain that the passkey was added. The number above shows it.",
   "member_shown_as": "Shown as {name}",
   "reinvite_admin_warning": "They come back as an ordinary member. Make them an admin again afterwards, if you want to.",
-  "link_used": "If you have already been in this room, enter with your passkey."
+  "link_used": "If you have already been in this room, enter with your passkey.",
+  "member_profile_title": "Picture and display name",
+  "member_profile_body": "They chose these themselves. You can take both out of the room.",
+  "member_profile_clear": "Remove both"
 }

@@ -26,6 +26,8 @@
 
   type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable' | 'paused' | 'unreachable'
 
+  const ASKED_LIFETIME = 60_000
+
   const available = passkeysAvailable()
   let phase = $state<Phase>('loading')
   let message = $state<string>()
@@ -35,6 +37,7 @@
   let opened: OpenedInvite | undefined
   let created: CreatedPasskey | undefined
   let gone = false
+  let askedAt = 0
 
   function forget() {
     opened?.masterKey.fill(0)
@@ -150,8 +153,12 @@
     phase = 'working'
     let passkey: CreatedPasskey
     try {
-      await refreshInvite(current)
+      if (Date.now() - askedAt > ASKED_LIFETIME) {
+        await refreshInvite(current)
+        askedAt = Date.now()
+      }
       passkey = await createPasskey(current.creation.options, { roomId, userId: current.userId })
+      askedAt = 0
     }
     catch (error) {
       return refused(error, 'passkey')

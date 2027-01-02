@@ -70,6 +70,7 @@ describe('the admin area', () => {
         userId: before.body.userId,
         name: SEALED_NAME,
         displayName: null,
+        icon: false,
         admin: true,
         status: 'active',
         invite: null,
@@ -176,6 +177,7 @@ describe('inviting a member', () => {
       userId: created.userId,
       name: SEALED_NAME,
       displayName: null,
+      icon: false,
       admin: false,
       status: 'invited',
     })
@@ -224,6 +226,7 @@ describe('inviting a member', () => {
       userId: created.userId,
       name: SEALED_NAME,
       displayName: null,
+      icon: false,
       admin: false,
       status: 'active',
       invite: null,

@@ -191,23 +191,28 @@ export async function revokeOwnPass(passId: number): Promise<PassesResponse> {
   return await post<PassesResponse>('/api/room/passes/revoke', body)
 }
 
-export async function signOutHere(): Promise<void> {
-  const { passes } = await fetchPasses()
-  const current = passes.find(pass => pass.current)
-  if (current)
-    await revokeOwnPass(current.id)
-  await clearMasterKey()
-}
-
-export async function leaveRoom(): Promise<void> {
+async function out(end: () => Promise<unknown>): Promise<void> {
   try {
-    await post('/api/room/leave')
+    await end()
   }
   catch (error) {
     if (errorCode(error) !== 'not_entered')
       throw error
   }
   await clearMasterKey()
+}
+
+export async function signOutHere(): Promise<void> {
+  await out(async () => {
+    const { passes } = await fetchPasses()
+    const current = passes.find(pass => pass.current)
+    if (current)
+      await revokeOwnPass(current.id)
+  })
+}
+
+export async function leaveRoom(): Promise<void> {
+  await out(() => post('/api/room/leave'))
 }
 
 export async function deleteRoom(): Promise<void> {

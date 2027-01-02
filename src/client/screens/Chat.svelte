@@ -1,7 +1,7 @@
 <script lang='ts'>
   import type { Snippet } from 'svelte'
   import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
-  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, Reaction, RejectReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
+  import type { ChatMember, ChatMessage, DeletionNotice, EndReason, MessageKind, Reaction, RejectReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { ImageInfo } from '../crypto/image.ts'
   import type { MessageBinding } from '../crypto/message.ts'
   import type { Prepared } from '../lib/entry.ts'
@@ -31,6 +31,7 @@
   import { passkeyNotice } from '../lib/notices.ts'
   import { showUnread } from '../lib/notifications.ts'
   import { paced } from '../lib/paced.ts'
+  import { pieces } from '../lib/pieces.ts'
   import { watchPresence } from '../lib/presence.ts'
   import { fetchIcon, openPortrait } from '../lib/profile.ts'
   import { isOutdated, refresh } from '../lib/refresh.ts'
@@ -56,7 +57,7 @@
     onMembers: () => void
     onImageArrived: () => void
     onImageRemoved: (id: string) => void
-    onEnded: (reason: CloseReason) => void
+    onEnded: (reason: EndReason) => void
   } = $props()
 
   type Problem = 'refused' | 'offline' | 'storage_full' | 'unusable'
@@ -965,6 +966,8 @@
   })
 </script>
 
+{#snippet text(whole: string)}{#each pieces(whole) as piece, index (index)}{piece}{/each}{/snippet}
+
 <div class={[
   'chat',
   { hidden },
@@ -1066,7 +1069,7 @@
                   {:else if row.text === undefined}
                     <p class='bubble unreadable' data-testid='message-text'>{m.chat_unreadable()}</p>
                   {:else}
-                    <p class='bubble' data-testid='message-text'>{#each linkify(row.text) as part, index (index)}{#if part.href}<a href={part.href} target='_blank' rel='noopener noreferrer'>{part.text}</a>{:else}{part.text}{/if}{/each}</p>
+                    <p class='bubble' data-testid='message-text'>{#each linkify(row.text) as part, index (index)}{#if part.href}<a href={part.href} target='_blank' rel='noopener noreferrer'>{@render text(part.text)}</a>{:else}{@render text(part.text)}{/if}{/each}</p>
                   {/if}
                   <p class='meta'>
                     {#if row.state === 'sending'}

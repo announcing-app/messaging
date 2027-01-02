@@ -1,10 +1,10 @@
 <script lang='ts'>
   import type { LegalLinks, RoomSession } from '../../shared/api.ts'
-  import type { CloseReason } from '../../shared/chat.ts'
+  import type { EndReason } from '../../shared/chat.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { speakAs, speakFor, wasRefused } from '../lib/api.ts'
+  import { errorCode, speakAs, speakFor, wasRefused } from '../lib/api.ts'
   import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
   import { peekInvite, readInviteSecret } from '../lib/invites.ts'
@@ -48,6 +48,11 @@
   let imageArrivals = $state(0)
   const removedImages = new SvelteSet<string>()
   const thumbnails = new Thumbnails(picture => openPicture(props.roomId, 'thumbnail', picture))
+  const otherTabs = new BroadcastChannel('room')
+  otherTabs.onmessage = () => {
+    if (!unlocked)
+      location.reload()
+  }
 
   function clearSetupLink() {
     if (setupToken)
@@ -76,6 +81,7 @@
     session = value
     keepLink = false
     opened()
+    otherTabs.postMessage('entered')
   }
 
   function forget() {
@@ -155,15 +161,17 @@
       await peekInvite(inviteSecret)
     }
     catch (error) {
-      keepLink = !wasRefused(error)
-      return
+      if (errorCode(error) !== 'joining_paused') {
+        keepLink = !wasRefused(error)
+        return
+      }
     }
     clash = {
       name: await ownName(session.userId).catch(() => undefined),
     }
   }
 
-  async function ended(reason: CloseReason) {
+  async function ended(reason: EndReason) {
     if (reason === 'moved') {
       location.reload()
       return
@@ -197,7 +205,10 @@
       opened()
   })
 
-  onDestroy(() => thumbnails.clear())
+  onDestroy(() => {
+    thumbnails.clear()
+    otherTabs.close()
+  })
 </script>
 
 <svelte:window onhashchange={followLink} />

@@ -1,5 +1,7 @@
 import type { ApiErrorCode } from '../../shared/api.ts'
 
+export const ANSWER_TIMEOUT = 60_000
+
 export class ApiError extends Error {
   override readonly name = 'ApiError'
   readonly status: number
@@ -84,8 +86,11 @@ async function failure(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, remaining)
 }
 
-async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  return await read(await request(path, init)) as T
+async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return await read(await request(path, {
+    signal: AbortSignal.timeout(ANSWER_TIMEOUT),
+    ...init,
+  })) as T
 }
 
 export async function get<T>(path: string): Promise<T> {

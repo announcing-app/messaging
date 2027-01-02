@@ -6,7 +6,7 @@
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, normalizeRoomName, PASSPHRASE_MIN_LENGTH, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, STORAGE_WARNING } from '../../shared/images.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { createInvite, fetchAdmin, renameMember, renameRoom, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
+  import { clearProfile, createInvite, fetchAdmin, renameMember, renameRoom, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
@@ -327,6 +327,7 @@
         onRevokeInvite={() => update(() => revokeInvite(roomId, selected.userId))}
         onRole={admin => changeRole(selected, admin)}
         onSuspend={() => suspend(selected)}
+        onClear={() => update(() => clearProfile(roomId, selected.userId))}
         onRevokePass={passId => update(() => revokeMemberPass(roomId, selected.userId, passId))}
       />
     {/key}

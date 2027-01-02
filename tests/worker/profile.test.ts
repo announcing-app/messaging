@@ -1,5 +1,6 @@
 import type { ApiErrorBody, IconResponse, ProfileResponse } from '../../src/shared/api.ts'
 import { describe, expect, it } from 'vitest'
+import { newUserId } from '../../src/shared/handle.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -192,6 +193,11 @@ describe('a profile', () => {
       status: 200,
       body: { version: 1, icon: ICON },
     })
+    expect((await adminState(owner, roomId)).body.members).toMatchObject([
+      { displayName: null, icon: false },
+      { displayName: null, icon: false },
+      { displayName: NAME, icon: true },
+    ])
     const socket = await connect(owner, roomId)
     const { members } = await socket.expect('hello')
     expect(members).toMatchObject([
@@ -209,6 +215,20 @@ describe('a profile', () => {
         status: 'suspended',
       },
     ])
+    expect(await admin(owner, roomId, 'members/clear', { userId: other.userId })).toMatchObject({
+      status: 200,
+      body: {
+        members: [
+          {},
+          {},
+          { displayName: null, icon: false },
+        ],
+      },
+    })
+    expect((await socket.expect('members')).members[2]).toMatchObject({ displayName: null, icon: null })
     socket.close()
+    expect((await admin(owner, roomId, 'members/clear', {
+      userId: newUserId(),
+    })).status).toBe(400)
   })
 })

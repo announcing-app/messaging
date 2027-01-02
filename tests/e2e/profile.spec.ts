@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { picture } from './support/pictures.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -147,6 +147,36 @@ test.describe('profile', () => {
     await openAdmin(admin.page)
     await expect(admin.page.getByTestId('member').nth(1)).toContainText('Hana')
     await expect(admin.page.getByTestId('member').nth(1).getByTestId('shown-as')).toHaveText('Shown as Owner')
+  })
+
+  test('what a former member chose can be taken out of the room', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Gone', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Mallory')
+    await backToChat(admin.page)
+    const member = await device()
+    await join(member, link, PASSPHRASE)
+    await sendMessage(member.page, 'Look at me')
+    await openSettings(member.page)
+    await expect(member.page.getByTestId('choose-picture')).toBeEnabled()
+    await member.page.getByTestId('display-name').fill('Rude')
+    await member.page.getByTestId('save-display-name').click()
+    await expect(member.page.getByTestId('profile-saved')).toBeVisible()
+    await member.page.getByTestId('picture-input').setInputFiles(await picture(member.page))
+    await expect(admin.page.locator('img[data-testid="avatar"]')).toBeVisible()
+    await member.page.getByTestId('leave-room').click()
+    await member.page.getByTestId('leave-yes').click()
+    await expect(member.page.getByTestId('left')).toBeVisible()
+
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Rude Mallory Suspended')
+    await openAdmin(admin.page)
+    await openMember(admin.page, 'Mallory')
+    await admin.page.getByTestId('clear-profile').click()
+    await expect(admin.page.getByTestId('clear-profile')).toHaveCount(0)
+    await admin.page.getByTestId('member-back').click()
+    await backToChat(admin.page)
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('Mallory Suspended')
+    await expect(admin.page.getByTestId('message').getByTestId('avatar')).toHaveText('M')
   })
 
   test('the owner replaces the name given at the start with a display name', async ({ device }) => {

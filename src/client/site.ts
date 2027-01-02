@@ -1,6 +1,6 @@
 import type { SiteResponse } from '../shared/api.ts'
 import { isLabel, resolveSite } from '../shared/site.ts'
-import { ApiError } from './lib/api.ts'
+import { ANSWER_TIMEOUT, ApiError } from './lib/api.ts'
 import { BASE_DOMAIN } from './lib/domain.ts'
 
 function inRoom(): boolean {
@@ -8,7 +8,9 @@ function inRoom(): boolean {
 }
 
 export async function fetchSite(): Promise<SiteResponse> {
-  const response = await fetch('/api/site')
+  const response = await fetch('/api/site', {
+    signal: AbortSignal.timeout(ANSWER_TIMEOUT),
+  })
   if (!response.ok && response.status !== 404)
     throw new ApiError(response.status, undefined)
   const site = await response.json() as SiteResponse

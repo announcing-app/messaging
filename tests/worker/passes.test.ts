@@ -219,6 +219,33 @@ describe('one member', () => {
     expect(await phone.closed).toBe(1013)
   })
 
+  it('pays by the size of what everybody receives', async () => {
+    clock(Date.now())
+    const { member, roomId } = await room()
+    const talk = await connect(member.browser, roomId)
+    await talk.expect('hello')
+    const ids = Array.from({ length: 11 }, () => messageId())
+    for (const id of ids) {
+      talk.send({
+        t: 'send',
+        id,
+        body: 'x'.repeat(89_000),
+      })
+    }
+    for (const id of ids.slice(0, 10))
+      expect((await talk.expect('message')).message.id).toBe(id)
+    expect(await talk.closed).toBe(1013)
+
+    clock(Date.now() + 300_000)
+    const react = await connect(member.browser, roomId)
+    await react.expect('hello')
+    for (let i = 0; i < 12; i++)
+      react.send({ t: 'react', id: ids[0], body: `${'r'.repeat(123)}${i % 2}` })
+    for (let i = 0; i < 11; i++)
+      await react.expect('message')
+    expect(await react.closed).toBe(1013)
+  })
+
   it('pays for what makes no sense as well', async () => {
     clock(Date.now())
     const { member, roomId } = await room()

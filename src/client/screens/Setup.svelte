@@ -24,6 +24,8 @@
 
   const UNJOINED_DAYS = (QUIET_PERIOD.unjoined + NOTICE_PERIOD.unjoined) / (24 * 60 * 60 * 1000)
 
+  const ASKED_LIFETIME = 60_000
+
   const available = passkeysAvailable()
   let phase = $state<Phase>('loading')
   let message = $state<string>()
@@ -32,9 +34,9 @@
   let chosenName = ''
   let setup: SetupOptionsResponse | undefined
   let created: CreatedPasskey | undefined
+  let askedAt = 0
 
   function failed(error: unknown) {
-    setup = undefined
     created = undefined
     if (error instanceof ApiError && (error.code === 'setup_unavailable' || error.code === 'room_not_found')) {
       phase = 'unavailable'
@@ -53,10 +55,9 @@
     phase = 'ready'
   }
 
-  async function prepare(): Promise<SetupOptionsResponse> {
+  async function prepare() {
     setup = await prepareSetup(setupToken)
     roomName = setup.roomName
-    return setup
   }
 
   async function finish(current: SetupOptionsResponse, passkey: CreatedPasskey, keyMaterial: ArrayBuffer) {
@@ -116,8 +117,13 @@
     let current: SetupOptionsResponse
     let passkey: CreatedPasskey
     try {
-      current = await prepare()
+      if (!setup || Date.now() - askedAt > ASKED_LIFETIME) {
+        await prepare()
+        askedAt = Date.now()
+      }
+      current = setup!
       passkey = await createPasskey(current.options, { roomId, userId: current.userId })
+      askedAt = 0
     }
     catch (error) {
       failed(error)

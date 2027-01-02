@@ -97,13 +97,13 @@ export interface AuthenticationJSON {
 export interface CreateRoomRequest {
   name: string
   location: RoomLocation
+  setupToken: string
   code?: string
   challenge?: string
 }
 
 export interface CreateRoomResponse {
   roomId: string
-  setupToken: string
 }
 
 export interface SetupOptionsRequest {
@@ -186,6 +186,7 @@ export interface AdminMember {
   userId: string
   name: string
   displayName: string | null
+  icon: boolean
   admin: boolean
   status: MemberStatus
   invite: { expiresAt: number, failures: number } | null

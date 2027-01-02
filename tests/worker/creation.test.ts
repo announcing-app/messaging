@@ -1,6 +1,7 @@
 import type { ApiErrorBody, CreateRoomResponse, SiteResponse } from '../../src/shared/api.ts'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomToken } from '../../src/shared/base64url.ts'
 import { networksOf } from '../../src/worker/address.ts'
 import { Room } from '../../src/worker/room/index.ts'
 import { BASE_ORIGIN, Browser, issueCode, operate, runSchedule } from './support/client.ts'
@@ -36,6 +37,7 @@ function create(address?: string, extra: object = {}) {
   return new Browser().post<CreateRoomResponse & ApiErrorBody>(`${BASE_ORIGIN}/api/rooms`, {
     name: 'Lunch',
     location: 'apac',
+    setupToken: randomToken(),
     ...extra,
   }, address === undefined
     ? {}

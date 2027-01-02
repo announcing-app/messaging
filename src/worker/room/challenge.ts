@@ -1,4 +1,4 @@
-import { fromBase64Url, randomBytes, toBase64Url } from '../../shared/base64url.ts'
+import { fromBase64Url, randomBytes, toBase64Url, utf8 } from '../../shared/base64url.ts'
 import { challengeOf } from '../webauthn.ts'
 
 export type Purpose = 'setup' | 'auth' | 'add' | 'invite'
@@ -20,6 +20,10 @@ export function newChallengeKey(): ArrayBuffer {
 
 async function macKey(key: ArrayBuffer): Promise<CryptoKey> {
   return await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+}
+
+export async function passTokenFor(key: ArrayBuffer, proof: string[]): Promise<string> {
+  return toBase64Url(await crypto.subtle.sign('HMAC', await macKey(key), utf8(`pass ${JSON.stringify(proof)}`)))
 }
 
 export async function issueChallenge(key: ArrayBuffer, purpose: Purpose, expiresAt: number): Promise<string> {
