@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => {
       triggers: deployed
         ? [
             triggers.fetch({ pattern: `*.${baseDomain}/*`, zone: process.env.ZONE_NAME ?? baseDomain }),
+            triggers.scheduled({ schedule: '5 0 * * *' }),
           ]
         : [],
       workersDev: false,

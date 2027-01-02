@@ -75,8 +75,8 @@ describe('connecting', () => {
     const plain = await owner.get<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/socket`)
     expect(plain.status).toBe(400)
     const nowhere = await connect(owner, 'k7m2p9xq')
-    expect(await nowhere.expect('closed')).toEqual({ t: 'closed', reason: 'deleted' })
-    expect(await nowhere.closed).toBe(4410)
+    expect(await nowhere.expect('closed')).toEqual({ t: 'closed', reason: 'moved' })
+    expect(await nowhere.closed).toBe(4421)
     await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
       expect(state.getWebSockets()).toHaveLength(0)
     })

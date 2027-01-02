@@ -7,6 +7,7 @@ export const CODE_PATTERN = /^[\w-]{22}$/
 export const CODE_NOTE_MAX_LENGTH = 100
 export const CODE_USES_MAX = 10_000
 export const NO_SUCH_ROOM = 'There is no such room.'
+export const COMMAND_LIFETIME = 120_000
 export const CAPACITY_MIN = 1_000_000
 export const CAPACITY_MAX = 5_000_000_000
 

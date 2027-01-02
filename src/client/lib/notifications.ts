@@ -1,6 +1,7 @@
 import { m } from '../paraglide/messages.js'
 import serviceWorker from '../sw.ts?worker&url'
 import { ApiError } from './api.ts'
+import { embeddedWayOut } from './embedded.ts'
 import { removePush, savePush } from './push.ts'
 
 export type NotificationState = 'on' | 'off' | 'blocked' | 'needs_home_screen' | 'unsupported'
@@ -12,7 +13,10 @@ function supported(): boolean {
 }
 
 export function inBrowserOfIos(): boolean {
-  return 'standalone' in navigator && navigator.standalone === false && navigator.maxTouchPoints > 1
+  return 'standalone' in navigator
+    && navigator.standalone === false
+    && navigator.maxTouchPoints > 1
+    && embeddedWayOut() === undefined
 }
 
 async function registered(): Promise<ServiceWorkerRegistration | undefined> {

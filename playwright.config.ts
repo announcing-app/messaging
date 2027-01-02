@@ -53,7 +53,14 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'chromium' },
+    { name: 'rooms', testIgnore: 'service/**' },
+    {
+      name: 'service',
+      testMatch: 'service/**',
+      dependencies: ['rooms'],
+      fullyParallel: false,
+      workers: 1,
+    },
   ],
   webServer: site.external
     ? undefined

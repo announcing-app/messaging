@@ -211,6 +211,10 @@ const lifetime: Migration = (sql) => {
   sql.exec('ALTER TABLE room ADD COLUMN closed_at INTEGER')
 }
 
+const alias: Migration = (sql) => {
+  sql.exec('ALTER TABLE room ADD COLUMN alias TEXT')
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
@@ -223,6 +227,7 @@ export const ROOM_MIGRATIONS: readonly Migration[] = [
   images,
   notifications,
   lifetime,
+  alias,
 ]
 
 export function schemaVersion(storage: DurableObjectStorage): number {

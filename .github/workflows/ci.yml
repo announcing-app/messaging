@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CF_SEND_TELEMETRY: 'false'
   PLAYWRIGHT_BROWSERS_PATH: '0'
@@ -20,6 +16,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: check-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -47,7 +46,7 @@ jobs:
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.STAGING_BASE_DOMAIN != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: staging
     concurrency:
       group: deploy-staging
@@ -75,11 +74,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Issue a code for the rooms of the tests
-        shell: bash
+        id: code
         run: |
-          code=$(node scripts/operator.ts --mode staging code --uses 1000 --days 1 --note "CI ${{ github.run_id }}" --json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).code')
+          issued=$(node scripts/operator.ts --mode staging code --uses 1000 --days 1 --note "CI ${{ github.run_id }}" --json)
+          code=$(jq -r .code <<< "$issued")
           echo "::add-mask::$code"
           echo "E2E_ROOM_CODE=$code" >> "$GITHUB_ENV"
+          echo "id=$(jq -r .id <<< "$issued")" >> "$GITHUB_OUTPUT"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -88,9 +89,13 @@ jobs:
         run: pnpm e2e
         env:
           E2E_BASE_ORIGIN: https://${{ vars.STAGING_BASE_DOMAIN }}
-      - name: Delete the rooms of the tests
-        if: ${{ !cancelled() && hashFiles('test-results/rooms.txt') != '' }}
-        run: xargs node scripts/operator.ts --mode staging delete --yes < test-results/rooms.txt
+      - name: Withdraw the code and delete the rooms of the tests
+        if: ${{ always() && steps.code.outputs.id != '' }}
+        run: |
+          node scripts/operator.ts --mode staging revoke ${{ steps.code.outputs.id }}
+          if [ -s test-results/rooms.txt ]; then
+            xargs node scripts/operator.ts --mode staging delete --yes < test-results/rooms.txt
+          fi
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

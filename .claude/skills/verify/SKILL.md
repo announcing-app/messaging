@@ -21,6 +21,7 @@ While working on one area, run only what it touches:
 - `pnpm lint --fix` applies formatting. In an editor terminal ESLint turns some rules off, so run `CI=1 pnpm lint` to see what CI will report.
 - `pnpm test --project unit` or `pnpm test --project worker`. Add a file path or `-t "<name>"` to narrow further.
 - `pnpm e2e tests/e2e/<file>.spec.ts`, or `pnpm e2e -g "<title>"`.
+- `pnpm e2e --no-deps tests/e2e/service/<file>.spec.ts` for the tests that change the whole service. Without `--no-deps`, Playwright runs all other tests first.
 
 If Playwright reports a missing browser, run `pnpm e2e:install`. It downloads into `node_modules`, and is needed again after Playwright is upgraded.
 

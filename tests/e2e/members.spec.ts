@@ -282,7 +282,9 @@ test.describe('leaving', () => {
   test('a member leaves after confirming with a passkey', async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Goodbye', PASSPHRASE)
-    const guest = await device()
+    const guest = await device({
+      authenticator: { honorsSignals: false },
+    })
     await join(guest, await inviteMember(admin.page, 'Hanako'), PASSPHRASE)
 
     await guest.page.getByTestId('open-settings').click()
@@ -297,6 +299,8 @@ test.describe('leaving', () => {
     await expect(guest.page.getByTestId('left')).toHaveText('You have left this room.')
     expect(await hasRoomKey(guest.page)).toBe(false)
     expect(await guest.context.cookies(room.url)).toEqual([])
+    const [passkey] = guest.authenticator.credentials()
+    await expect.poll(() => guest.authenticator.signals).toEqual([passkey!.id])
 
     await guest.page.reload()
     await expect(guest.page.getByTestId('enter')).toBeVisible()

@@ -11,7 +11,7 @@
   import { passkeysAvailable } from '../lib/passkey.ts'
   import { showChallenge } from '../lib/turnstile.ts'
   import { m } from '../paraglide/messages.js'
-  import { roomUrl } from '../site.ts'
+  import { fetchSite, roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
 
   const props: { location: RoomLocation, terms: CreationTerms } = $props()
@@ -50,7 +50,7 @@
   let busy = $state(false)
   let openMessage = $state<string>()
   let createMessage = $state<string>()
-  let needsCode = $state(untrack(() => props.terms.code))
+  let terms = $state.raw(untrack(() => props.terms))
   let code = $state(codeInLink() ?? '')
   let challengeBox = $state<HTMLElement>()
   let challengeMissing = $state(false)
@@ -58,10 +58,10 @@
   let challenge: Challenge | undefined
   const validName = $derived(normalizeRoomName(name))
   const givenCode = $derived(code.trim())
-  const siteKey = $derived(needsCode || givenCode
+  const siteKey = $derived(terms.code || givenCode
     ? null
-    : props.terms.challenge)
-  const admitted = $derived(needsCode
+    : terms.challenge)
+  const admitted = $derived(terms.code
     ? givenCode !== ''
     : siteKey === null || token !== undefined)
 
@@ -126,13 +126,22 @@
     catch (error) {
       const refusal = errorCode(error)
       createMessage = (refusal && REFUSALS[refusal]?.()) ?? m.base_create_failed()
-      if (refusal === 'code_required')
-        needsCode = true
-      if (refusal === 'code_invalid' && !needsCode)
+      if (refusal === 'code_invalid' && !terms.code)
         code = ''
+      if (refusal === 'code_required' || refusal === 'challenge_failed')
+        await refreshTerms()
       challenge?.reset()
       busy = false
     }
+  }
+
+  async function refreshTerms() {
+    try {
+      const site = await fetchSite()
+      if (site.kind === 'base')
+        terms = site.creation
+    }
+    catch {}
   }
 
   function restored(event: PageTransitionEvent) {
@@ -182,7 +191,7 @@
         {/each}
       </select>
       <p class='note'>{m.base_create_location_note()}</p>
-      {#if needsCode}
+      {#if terms.code}
         <label for='creation-code'>{m.base_create_code()}</label>
         <input
           id='creation-code'

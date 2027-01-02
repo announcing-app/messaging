@@ -13,7 +13,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
 import { CLOSE_CODES, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
-import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
+import { decodeUserHandle, encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { SEALED_PREVIEW_PATTERN } from '../../shared/push.ts'
 import { deliver } from '../push/deliver.ts'
 import { newVapidKeys, vapidHeader } from '../push/vapid.ts'
@@ -705,11 +705,13 @@ export class Room extends DurableObject<Env> {
     const challenge = await readChallenge(room.challenge_key, input.response.response.clientDataJSON, 'auth', Date.now())
     if (!challenge)
       return fail('challenge_expired')
+    const handle = input.response.response.userHandle
+    if (handle !== undefined && decodeUserHandle(handle)?.roomId !== room.id)
+      return fail('verification_failed')
     const known = this.#passkey(input.response.id)
     if (!known)
       return fail('unknown_credential')
 
-    const handle = input.response.response.userHandle
     if (handle !== undefined && handle !== encodeUserHandle({ roomId: room.id, userId: known.user_id }))
       return fail('verification_failed')
 
@@ -1350,11 +1352,17 @@ export class Room extends DurableObject<Env> {
     await this.#erase()
   }
 
-  async moved(): Promise<void> {
+  async moved(alias: string | null): Promise<void> {
     if (!this.#room())
       return
-    this.#sql.exec('DELETE FROM passes')
-    this.#endAll('moved')
+    const changed = this.ctx.storage.transactionSync(() => {
+      const known = this.#sql.exec('UPDATE room SET alias = ?1 WHERE alias IS NOT ?1 RETURNING id', alias).toArray()
+      if (known.length > 0)
+        this.#sql.exec('DELETE FROM passes')
+      return known.length > 0
+    })
+    if (changed)
+      this.#endAll('moved')
   }
 
   async setCapacity(capacity: number): Promise<StorageUse | undefined> {

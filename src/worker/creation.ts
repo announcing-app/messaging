@@ -2,15 +2,17 @@ import type { ApiErrorCode } from '../shared/api.ts'
 import type { Settings } from './settings.ts'
 import { randomToken } from '../shared/base64url.ts'
 import { CODE_PATTERN } from '../shared/operator.ts'
-import { hashNetwork } from './address.ts'
+import { hashNetwork, networksOf } from './address.ts'
 import { hashToken } from './tokens.ts'
 import { passesTurnstile, TURNSTILE_TOKEN_MAX_LENGTH } from './turnstile.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 const ALERT_TIMEOUT = 5000
 
+const WIDE_FACTOR = 3
+
 export type Admission =
-  | { ok: true, limitReached: boolean }
+  | { ok: true, limitReached: boolean, code?: string }
   | { ok: false, error: Extract<ApiErrorCode, 'code_required' | 'code_invalid' | 'challenge_failed' | 'address_limit' | 'day_limit'> }
 
 export interface CreationRequest {
@@ -20,35 +22,47 @@ export interface CreationRequest {
   now: number
 }
 
+function dayOf(now: number): number {
+  return Math.floor(now / DAY)
+}
+
 async function takeCode(db: D1Database, code: string, now: number): Promise<boolean> {
   return await db.prepare(
     'UPDATE creation_codes SET uses_left = uses_left - 1 WHERE hash = ? AND uses_left > 0 AND expires_at > ? RETURNING id',
   ).bind(await hashToken(code), now).first() !== null
 }
 
-async function today(db: D1Database, now: number): Promise<{ day: number, salt: string }> {
-  const day = Math.floor(now / DAY)
-  const known = await db.prepare('SELECT salt FROM creation_days WHERE day = ?').bind(day).first<{ salt: string }>()
+export async function returnCode(db: D1Database, code: string): Promise<void> {
+  await db.prepare('UPDATE creation_codes SET uses_left = uses_left + 1 WHERE hash = ?').bind(await hashToken(code)).run()
+}
+
+async function today(db: D1Database, day: number): Promise<{ salt: string, rooms: number }> {
+  const read = db.prepare('SELECT salt, rooms FROM creation_days WHERE day = ?').bind(day)
+  const known = await read.first<{ salt: string, rooms: number }>()
   if (known)
-    return { day, salt: known.salt }
-  const replies = await db.batch<{ salt: string }>([
-    db.prepare('DELETE FROM creation_addresses WHERE day < ?').bind(day),
-    db.prepare('DELETE FROM creation_days WHERE day < ?').bind(day),
-    db.prepare('INSERT INTO creation_days (day, salt) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(day, randomToken()),
-    db.prepare('SELECT salt FROM creation_days WHERE day = ?').bind(day),
-  ])
-  return { day, salt: replies.at(-1)!.results[0]!.salt }
+    return known
+  await db.prepare('INSERT INTO creation_days (day, salt) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(day, randomToken()).run()
+  return (await read.first<{ salt: string, rooms: number }>())!
+}
+
+async function countNetwork(db: D1Database, day: number, network: string, limit: number): Promise<boolean> {
+  return await db.prepare(
+    `INSERT INTO creation_addresses (day, address, rooms) VALUES (?, ?, 1)
+     ON CONFLICT (day, address) DO UPDATE SET rooms = rooms + 1 WHERE rooms < ?
+     RETURNING rooms`,
+  ).bind(day, network, limit).first() !== null
 }
 
 async function count(db: D1Database, settings: Settings, address: string | undefined, now: number): Promise<Admission> {
-  const { day, salt } = await today(db, now)
-  if (address !== undefined) {
-    const counted = await db.prepare(
-      `INSERT INTO creation_addresses (day, address, rooms) VALUES (?, ?, 1)
-       ON CONFLICT (day, address) DO UPDATE SET rooms = rooms + 1 WHERE rooms < ?
-       RETURNING rooms`,
-    ).bind(day, await hashNetwork(salt, address), settings.roomsPerAddress).first()
-    if (!counted)
+  const day = dayOf(now)
+  const { salt, rooms } = await today(db, day)
+  if (rooms >= settings.roomsPerDay)
+    return { ok: false, error: 'day_limit' }
+  for (const [index, network] of networksOf(address).entries()) {
+    const limit = index === 0
+      ? settings.roomsPerAddress
+      : settings.roomsPerAddress * WIDE_FACTOR
+    if (!await countNetwork(db, day, await hashNetwork(salt, network), limit))
       return { ok: false, error: 'address_limit' }
   }
   const counted = await db.prepare(
@@ -59,11 +73,19 @@ async function count(db: D1Database, settings: Settings, address: string | undef
     : { ok: false, error: 'day_limit' }
 }
 
+export async function tidyCreation(db: D1Database, now: number): Promise<void> {
+  await db.batch([
+    db.prepare('DELETE FROM creation_addresses WHERE day < ?').bind(dayOf(now)),
+    db.prepare('DELETE FROM creation_days WHERE day < ?').bind(dayOf(now)),
+    db.prepare('DELETE FROM creation_codes WHERE expires_at <= ? OR uses_left <= 0').bind(now),
+  ])
+}
+
 export async function admit(env: Env, settings: Settings, request: CreationRequest): Promise<Admission> {
   const { code, challenge, address, now } = request
   if (code !== undefined) {
     return typeof code === 'string' && CODE_PATTERN.test(code) && await takeCode(env.DB, code, now)
-      ? { ok: true, limitReached: false }
+      ? { ok: true, limitReached: false, code }
       : { ok: false, error: 'code_invalid' }
   }
   if (settings.creation === 'code')

@@ -1,7 +1,9 @@
 import type { ApiErrorBody, CreateRoomResponse, SiteResponse } from '../../src/shared/api.ts'
+import { createScheduledController } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { networkOf } from '../../src/worker/address.ts'
+import { networksOf } from '../../src/worker/address.ts'
+import worker from '../../src/worker/index.ts'
 import { Room } from '../../src/worker/room/index.ts'
 import { BASE_ORIGIN, Browser, issueCode, operate } from './support/client.ts'
 
@@ -46,6 +48,12 @@ async function rows(table: string): Promise<number> {
   return await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<number>('n') ?? 0
 }
 
+async function tidy(now: number): Promise<void> {
+  await worker.scheduled(createScheduledController({
+    scheduledTime: new Date(now),
+  }), env)
+}
+
 function terms() {
   return new Browser().get<SiteResponse>(`${BASE_ORIGIN}/api/site`)
 }
@@ -72,34 +80,64 @@ describe('creating rooms from one network', () => {
     expect((await create('2001:db8:1:3::1')).status).toBe(201)
   })
 
-  it('does not keep the address', async () => {
+  it('gives a wider IPv6 network three times as much', async () => {
+    await operate({ do: 'limits', roomsPerAddress: 2 })
+    for (let i = 0; i < 6; i++)
+      expect((await create(`2001:db8:1:${i}::1`)).status).toBe(201)
+    expect(await create('2001:db8:1:77::1')).toMatchObject({
+      status: 429,
+      body: { error: 'address_limit' },
+    })
+    expect((await create('2001:db8:2:1::1')).status).toBe(201)
+  })
+
+  it('does not keep the address, and nothing that stands for it beyond the day', async () => {
     setClock(MORNING)
     await create('203.0.113.7')
     await create('2001:db8:1:2::1')
-    const dump = async () => JSON.stringify(await env.DB.batch([
+    const dump = JSON.stringify(await env.DB.batch([
       env.DB.prepare('SELECT * FROM creation_addresses'),
       env.DB.prepare('SELECT * FROM creation_days'),
       env.DB.prepare('SELECT * FROM rooms'),
     ]))
-    expect(await dump()).not.toMatch(/203\.0\.113|2001:db8/)
-    const before = await env.DB.prepare('SELECT salt FROM creation_days').first<string>('salt')
-    setClock(MORNING + DAY)
-    await create('203.0.113.7')
-    expect(await rows('creation_days')).toBe(1)
-    expect(await rows('creation_addresses')).toBe(1)
-    expect(await dump()).not.toContain(before)
+    expect(dump).not.toMatch(/203\.0\.113|2001:db8/)
+    expect(await rows('creation_addresses')).toBe(3)
+
+    await tidy(MORNING + 1000)
+    expect(await rows('creation_addresses')).toBe(3)
+    await tidy(MORNING + DAY)
+    expect(await rows('creation_days')).toBe(0)
+    expect(await rows('creation_addresses')).toBe(0)
   })
 
   it.each([
-    ['203.0.113.7', '203.0.113.7'],
-    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2'],
-    ['2001:db8::1', '2001:db8:0:0'],
-    ['2001:DB8:00a1:0:ffff::', '2001:db8:a1:0'],
-    ['::1', '0:0:0:0'],
-    ['::', '0:0:0:0'],
-    ['fe80::1:2:3:4', 'fe80:0:0:0'],
-  ])('takes %s for the network %s', (address, network) => {
-    expect(networkOf(address)).toBe(network)
+    [undefined, []],
+    [
+      '203.0.113.7',
+      ['203.0.113.7'],
+    ],
+    [
+      '2001:db8:1:2:3:4:5:6',
+      ['2001:db8:1:2::/64', '2001:db8:1::/48'],
+    ],
+    [
+      '2001:db8::1',
+      ['2001:db8:0:0::/64', '2001:db8:0::/48'],
+    ],
+    [
+      '2001:DB8:00a1:0:ffff::',
+      ['2001:db8:a1:0::/64', '2001:db8:a1::/48'],
+    ],
+    [
+      '::1',
+      ['0:0:0:0::/64', '0:0:0::/48'],
+    ],
+    [
+      '::',
+      ['0:0:0:0::/64', '0:0:0::/48'],
+    ],
+  ])('takes %s for the networks %j', (address, networks) => {
+    expect(networksOf(address)).toEqual(networks)
   })
 })
 
@@ -138,6 +176,15 @@ describe('creating rooms on one day', () => {
 
     setClock(MORNING + DAY)
     expect((await create('203.0.113.3')).status).toBe(201)
+  })
+
+  it('leaves the share of a network alone once the day is full', async () => {
+    setClock(MORNING)
+    await operate({ do: 'limits', roomsPerDay: 1, roomsPerAddress: 1 })
+    expect((await create('203.0.113.1')).status).toBe(201)
+    expect((await create('203.0.113.2')).body.error).toBe('day_limit')
+    await operate({ do: 'limits', roomsPerDay: 2 })
+    expect((await create('203.0.113.2')).status).toBe(201)
   })
 
   it('goes on when the alert cannot be delivered', async () => {

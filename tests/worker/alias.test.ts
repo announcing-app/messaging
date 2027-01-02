@@ -1,13 +1,16 @@
-import type { ApiErrorBody, RoomAddressResponse, SiteResponse } from '../../src/shared/api.ts'
+import type { ApiErrorBody, AuthOptionsResponse, RoomAddressResponse, SiteResponse } from '../../src/shared/api.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { addEntry } from '../../src/worker/directory.ts'
+import { Room } from '../../src/worker/room/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
   BASE_ORIGIN,
   Browser,
+  ChatSocket,
   connect,
   enter,
   invite,
@@ -16,7 +19,12 @@ import {
   operate,
   roomOrigin,
   setPassphrase,
+  upgrade,
 } from './support/client.ts'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 async function room() {
   const owner = new Browser()
@@ -159,6 +167,78 @@ describe('a room with an address of its own', () => {
     expect(await addEntry(env.DB, { id: 'k7m2p9xq', ...entry })).toBe(false)
     expect(await addEntry(env.DB, { id: roomId, ...entry })).toBe(false)
     expect(await addEntry(env.DB, { id: 'w3e5r7t9', ...entry })).toBe(true)
+  })
+})
+
+describe('a page that was open when its address changed', () => {
+  const asPageOf = (roomId: string) => ({ 'X-Room': roomId })
+
+  it('is told to look again, whatever became of the address', async () => {
+    const { owner, roomId } = await room()
+    const other = await room()
+    const ask = (label: string) => owner.request<ApiErrorBody>('POST', `${roomOrigin(label)}/api/room/auth/options`, {}, asPageOf(roomId))
+    expect((await ask(roomId)).status).toBe(200)
+    await operate({ do: 'alias', room: roomId, alias: 'mine' })
+    expect(await ask(roomId)).toMatchObject({
+      status: 409,
+      body: { error: 'moved' },
+    })
+    expect((await ask('mine')).status).toBe(200)
+
+    await operate({ do: 'alias', room: roomId, alias: null })
+    expect(await ask('mine')).toMatchObject({
+      status: 409,
+      body: { error: 'moved' },
+    })
+    await operate({ do: 'alias', room: other.roomId, alias: 'mine' })
+    expect(await ask('mine')).toMatchObject({
+      status: 409,
+      body: { error: 'moved' },
+    })
+    expect((await ask(roomId)).status).toBe(200)
+  })
+
+  it('is not connected to the room that has its address now', async () => {
+    const { roomId } = await room()
+    const other = await room()
+    await operate({ do: 'alias', room: other.roomId, alias: 'passed-on' })
+    await enter(other.owner, other.authenticator, 'passed-on')
+    const wrong = await upgrade(other.owner, 'passed-on', { room: roomId })
+    const socket = new ChatSocket(wrong.webSocket!)
+    expect(await socket.expect('closed')).toEqual({ t: 'closed', reason: 'moved' })
+    const right = await upgrade(other.owner, 'passed-on', { room: other.roomId })
+    await new ChatSocket(right.webSocket!).expect('hello')
+  })
+
+  it('does not learn that its passkey is unknown from another room', async () => {
+    const { authenticator, roomId } = await room()
+    const other = await room()
+    const visitor = new Browser()
+    const origin = roomOrigin(other.roomId)
+    const { options } = (await visitor.post<AuthOptionsResponse>(`${origin}/api/room/auth/options`)).body
+    const credential = await authenticator.get(origin, options)
+    expect(decodeUserHandle(credential.response.userHandle!)?.roomId).toBe(roomId)
+    expect(await visitor.post(`${origin}/api/room/auth/finish`, { credential })).toMatchObject({
+      status: 400,
+      body: { error: 'verification_failed' },
+    })
+  })
+})
+
+describe('a change of address that failed half way', () => {
+  it('is completed by giving the command again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { owner, roomId, passes } = await room()
+    const socket = await connect(owner, roomId)
+    await socket.expect('hello')
+    const broken = vi.spyOn(Room.prototype, 'moved').mockRejectedValueOnce(new Error('no answer'))
+    expect((await operate({ do: 'alias', room: roomId, alias: 'halfway' })).ok).toBe(false)
+    broken.mockRestore()
+    expect(await passes()).toBe(1)
+
+    expect((await operate({ do: 'alias', room: roomId, alias: 'halfway' })).ok).toBe(true)
+    expect(await passes()).toBe(0)
+    expect(await socket.expect('closed')).toEqual({ t: 'closed', reason: 'moved' })
   })
 })
 

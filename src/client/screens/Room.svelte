@@ -4,6 +4,7 @@
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
+  import { speakFor } from '../lib/api.ts'
   import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
   import { readInviteSecret } from '../lib/invites.ts'
@@ -21,6 +22,8 @@
   import Setup from './Setup.svelte'
 
   const props: { roomId: string, session: RoomSession | null } = $props()
+
+  untrack(() => speakFor(props.roomId, () => location.reload()))
 
   const SETUP_PREFIX = '#setup='
   const INVITE_PREFIX = '#invite='
@@ -77,8 +80,6 @@
   }
 
   function part(reason: 'left' | 'deleted') {
-    if (session)
-      discardAllPasskeys(props.roomId, session.userId)
     forget()
     farewell = reason
   }
@@ -112,11 +113,14 @@
     }
     if (!session)
       return
+    const { userId } = session
     await clearMasterKey().catch(() => {})
-    if (reason === 'deleted')
-      part('deleted')
-    else
+    if (reason !== 'deleted') {
       forget()
+      return
+    }
+    discardAllPasskeys(props.roomId, userId)
+    part('deleted')
   }
 
   onMount(async () => {

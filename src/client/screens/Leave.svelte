@@ -2,13 +2,14 @@
   import type { AuthOptionsResponse } from '../../shared/api.ts'
   import type { Prepared } from '../lib/entry.ts'
   import { ApiError } from '../lib/api.ts'
-  import { confirmPasskey, isFresh, leaveRoom, prepareEntry } from '../lib/entry.ts'
+  import { confirmPasskey, discardAllPasskeys, isFresh, leaveRoom, prepareEntry } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { m } from '../paraglide/messages.js'
   import Notice from './Notice.svelte'
 
-  const { roomId, onLeft }: {
+  const { roomId, userId, onLeft }: {
     roomId: string
+    userId: string
     onLeft: () => void
   } = $props()
 
@@ -30,6 +31,7 @@
   }
 
   async function leave() {
+    const member = userId
     message = undefined
     busy = true
     try {
@@ -41,6 +43,7 @@
         return
       }
       await leaveRoom()
+      discardAllPasskeys(roomId, member)
       onLeft()
     }
     catch (error) {

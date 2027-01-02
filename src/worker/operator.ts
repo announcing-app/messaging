@@ -1,7 +1,7 @@
 import type { CodeReport, CreationMode, OperatorCommand, OperatorResult, RoomReport, ServiceReport } from '../shared/operator.ts'
 import type { DirectoryEntry } from './directory.ts'
 import type { Room } from './room/index.ts'
-import { CAPACITY_MAX, CAPACITY_MIN, CODE_NOTE_MAX_LENGTH, CODE_USES_MAX, CREATION_MODES, NO_SUCH_ROOM } from '../shared/operator.ts'
+import { CAPACITY_MAX, CAPACITY_MIN, CODE_NOTE_MAX_LENGTH, CODE_USES_MAX, COMMAND_LIFETIME, CREATION_MODES, NO_SUCH_ROOM } from '../shared/operator.ts'
 import { isLabel } from '../shared/site.ts'
 import { alertOperator } from './creation.ts'
 import { findEntry, removeEntry, setAlias } from './directory.ts'
@@ -10,6 +10,7 @@ import { isObject, parseToken } from './validate.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 const BATCH = 8
+const CLAIM_LIFETIME = 30_000
 const LIMIT_MAX = 1_000_000
 const KEY = /^[\w-]{1,100}$/
 
@@ -82,15 +83,13 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
     const alias = typeof input.alias === 'string'
       ? input.alias.toLowerCase()
       : input.alias
-    if (alias === entry.alias)
-      return done({ id: entry.id, alias })
     if (alias !== null && !(typeof alias === 'string' && isLabel(alias)))
       return refuse('An address may have up to 63 letters, digits and hyphens, and may not start or end with a hyphen.')
     if (alias === entry.id)
       return refuse('This is the address that the room has anyway.')
     if (!await setAlias(db, entry.id, alias))
       return refuse('Another room has this address.')
-    await stub.moved()
+    await stub.moved(alias)
     return done({ id: entry.id, alias })
   }),
 
@@ -128,9 +127,10 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
       return refuse('The code is malformed.')
     if (typeof note !== 'string' || note.length > CODE_NOTE_MAX_LENGTH)
       return refuse(`A note may have up to ${CODE_NOTE_MAX_LENGTH} characters.`)
-    await db.prepare('DELETE FROM creation_codes WHERE expires_at <= ? OR uses_left <= 0').bind(now).run()
     const row = await db.prepare(
-      'INSERT INTO creation_codes (hash, note, uses_left, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+      `INSERT INTO creation_codes (hash, note, uses_left, created_at, expires_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (hash) DO UPDATE SET note = excluded.note
+       RETURNING id`,
     ).bind(hash, note, uses, now, expiresAt).first<{ id: number }>()
     return done(row)
   },
@@ -198,19 +198,27 @@ async function perform(context: OperatorContext, input: Input | undefined): Prom
   }
 }
 
+export async function tidyOperations(db: D1Database, now: number): Promise<void> {
+  await db.prepare('DELETE FROM operations WHERE requested_at < ?').bind(now - DAY).run()
+}
+
 export async function runOperations(context: OperatorContext): Promise<void> {
   const { db, now } = context
-  if (!await db.prepare('SELECT 1 FROM operations WHERE started_at IS NULL LIMIT 1').first())
+  const waiting = 'result IS NULL AND requested_at > ?1 AND (started_at IS NULL OR started_at <= ?2)'
+  const limits = [now - COMMAND_LIFETIME, now - CLAIM_LIFETIME]
+  if (!await db.prepare(`SELECT 1 FROM operations WHERE ${waiting} LIMIT 1`).bind(...limits).first())
     return
   const { results: claimed } = await db.prepare(
-    `UPDATE operations SET started_at = ?1
-     WHERE started_at IS NULL AND id IN (SELECT id FROM operations WHERE started_at IS NULL ORDER BY requested_at LIMIT ?2)
+    `UPDATE operations SET started_at = ?3
+     WHERE ${waiting} AND id IN (SELECT id FROM operations WHERE ${waiting} ORDER BY requested_at LIMIT ?4)
      RETURNING id, command, requested_at`,
-  ).bind(now, BATCH).all<{ id: string, command: string, requested_at: number }>()
-  const requests = claimed.sort((a, b) => a.requested_at - b.requested_at).map(({ id, command }) => ({
-    id,
-    input: read(command),
-  }))
+  ).bind(...limits, now, BATCH).all<{ id: string, command: string, requested_at: number }>()
+  const requests = claimed
+    .sort((a, b) => a.requested_at - b.requested_at)
+    .map(({ id, command }) => ({
+      id,
+      input: read(command),
+    }))
 
   async function finish({ id, input }: typeof requests[number]): Promise<void> {
     const result = await perform(context, input)
@@ -224,5 +232,4 @@ export async function runOperations(context: OperatorContext): Promise<void> {
     for (const request of requests)
       await finish(request)
   }
-  await db.prepare('DELETE FROM operations WHERE requested_at < ?').bind(now - DAY).run()
 }

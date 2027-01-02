@@ -1,8 +1,10 @@
 import type { AdminState } from '../../src/shared/api.ts'
-import type { OperatorResult, RoomReport } from '../../src/shared/operator.ts'
-import { runInDurableObject } from 'cloudflare:test'
+import type { OperatorCommand, OperatorResult, RoomReport } from '../../src/shared/operator.ts'
+import { createScheduledController, runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { COMMAND_LIFETIME, NO_SUCH_ROOM } from '../../src/shared/operator.ts'
+import worker from '../../src/worker/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -194,23 +196,87 @@ describe('the commands of the operator', () => {
 })
 
 describe('running the commands', () => {
+  async function answer(id: string): Promise<OperatorResult | null> {
+    return JSON.parse(await env.DB.prepare('SELECT result FROM operations WHERE id = ?').bind(id).first<string>('result') ?? 'null') as OperatorResult | null
+  }
+
   async function request(id: string, command: object, at = Date.now()) {
     await env.DB.prepare('INSERT INTO operations (id, command, requested_at) VALUES (?, ?, ?)').bind(id, JSON.stringify(command), at).run()
   }
 
   it('happens once, whoever asks for it and however often', async () => {
     const { roomId } = await room()
+    const log = vi.spyOn(console, 'warn')
+    log.mockClear()
     await request('one', { do: 'delete', room: roomId })
     const browsers = Array.from({ length: 5 }, () => new Browser())
     const replies = await Promise.all(browsers.map(browser => browser.post(`${BASE_ORIGIN}/api/operations`)))
     expect(replies.map(reply => [reply.status, reply.body])).toEqual(browsers.map(() => [200, {}]))
-    await vi.waitFor(async () => {
-      const result = await env.DB.prepare(`SELECT result FROM operations WHERE id = 'one'`).first<string>('result')
-      expect(JSON.parse(result!) as OperatorResult).toEqual({
-        ok: true,
-        value: { id: roomId },
-      })
+    await vi.waitFor(async () => expect(await answer('one')).toEqual({
+      ok: true,
+      value: { id: roomId },
+    }))
+    expect(log.mock.calls).toEqual([
+      [`Operator command: delete ${roomId}`],
+    ])
+  })
+
+  it('does not happen any more once the operator has given up', async () => {
+    const { owner, roomId } = await room()
+    await request('late', { do: 'delete', room: roomId }, Date.now() - COMMAND_LIFETIME)
+    await operate({ do: 'status' })
+    expect(await answer('late')).toBeNull()
+    expect((await owner.site(roomId)).status).toBe(200)
+  })
+
+  it('is taken over when the one who started it has gone away', async () => {
+    const { roomId } = await room()
+    await request('stuck', { do: 'show', room: roomId })
+    const claim = (at: number) => env.DB.prepare(`UPDATE operations SET started_at = ? WHERE id = 'stuck'`).bind(at).run()
+    await claim(Date.now() - 1000)
+    await operate({ do: 'status' })
+    expect(await answer('stuck')).toBeNull()
+    await claim(Date.now() - 31_000)
+    await operate({ do: 'status' })
+    expect(await answer('stuck')).toMatchObject({
+      ok: true,
+      value: { id: roomId },
     })
+  })
+
+  it('changes nothing when a command is run again', async () => {
+    const { owner, roomId } = await room()
+    const hash = 'again'.padEnd(43, '-')
+    const commands: OperatorCommand[] = [
+      {
+        do: 'issue',
+        hash,
+        uses: 3,
+        expiresAt: Date.now() + DAY,
+        note: 'for two runs',
+      },
+      { do: 'alias', room: roomId, alias: 'run-again' },
+      { do: 'capacity', room: roomId, capacity: 7_000_000 },
+      { do: 'limits', roomsPerDay: 70 },
+    ]
+    const first: OperatorResult[] = []
+    for (const command of commands)
+      first.push(await operate(command))
+    expect(first.every(result => result.ok)).toBe(true)
+    await env.DB.prepare('UPDATE creation_codes SET uses_left = 2 WHERE hash = ?').bind(hash).run()
+    expect((await owner.site(roomId)).body).toMatchObject({ kind: 'moved' })
+
+    const second: OperatorResult[] = []
+    for (const command of commands)
+      second.push(await operate(command))
+    expect(second).toEqual(first)
+    expect(await operate({ do: 'codes' })).toMatchObject({
+      value: [
+        { note: 'for two runs', usesLeft: 2 },
+      ],
+    })
+    await operate({ do: 'delete', room: roomId })
+    expect(await operate({ do: 'delete', room: roomId })).toEqual({ ok: false, error: NO_SUCH_ROOM })
   })
 
   it('keeps the order in which the commands were given', async () => {
@@ -237,10 +303,16 @@ describe('running the commands', () => {
     expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM operations WHERE id LIKE 'delete-%' AND result IS NULL`).first('n')).toBe(0)
   })
 
-  it('forgets what nobody came back for', async () => {
+  it('leaves nothing behind after a day', async () => {
     await request('old', { do: 'status' }, Date.now() - 2 * DAY)
-    await operate({ do: 'status' })
-    expect(await env.DB.prepare(`SELECT 1 FROM operations WHERE id = 'old'`).first()).toBeNull()
+    await request('new', { do: 'status' })
+    await worker.scheduled(createScheduledController({
+      scheduledTime: new Date(),
+    }), env)
+    const { results } = await env.DB.prepare(`SELECT id FROM operations WHERE id IN ('old', 'new')`).all()
+    expect(results).toEqual([
+      { id: 'new' },
+    ])
   })
 
   it('takes no command from the request itself, and only works on the base domain', async () => {

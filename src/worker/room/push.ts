@@ -2,11 +2,12 @@ import type { ContentKind, DeletionNotice } from '../../shared/chat.ts'
 import type { PushData, PushMessage, SavePushRequest } from '../../shared/push.ts'
 import type { PushOutcome, PushTarget } from '../push/deliver.ts'
 import type { VapidKeys } from '../push/vapid.ts'
-import { DELETION_NOTICES } from '../../shared/chat.ts'
+import { DELETION_NOTICES, isDeletionNotice } from '../../shared/chat.ts'
 import { unreadCount } from './chat.ts'
 
 export const PUSH_BATCH = 45
 export const PUSH_RETRY_DELAYS = [30_000, 120_000, 600_000, 1_800_000]
+export const NOTICE_RETRY_DELAY = 24 * 60 * 60 * 1000
 export const PUSH_TOKEN_REUSE = 6 * 60 * 60 * 1000
 
 const UNREAD_LIMIT = 100
@@ -202,7 +203,10 @@ export function settlePush(sql: SqlStorage, { passId, endpoint, seq }: WaitingPu
   }
   if (outcome.kind === 'later') {
     const attempts = sql.exec<{ attempts: number }>('SELECT attempts FROM push_subscriptions WHERE pass_id = ? AND endpoint = ?', passId, endpoint).toArray()[0]?.attempts ?? 0
-    const delay = PUSH_RETRY_DELAYS[attempts]
+    const kind = sql.exec<{ kind: string }>('SELECT kind FROM messages WHERE seq = ?', seq).toArray()[0]?.kind ?? ''
+    const delay = PUSH_RETRY_DELAYS[attempts] ?? (isDeletionNotice(kind)
+      ? NOTICE_RETRY_DELAY
+      : undefined)
     if (delay !== undefined) {
       sql.exec(
         'UPDATE push_subscriptions SET attempts = attempts + 1, retry_at = ? WHERE pass_id = ? AND endpoint = ?',

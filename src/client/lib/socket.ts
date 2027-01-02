@@ -18,6 +18,7 @@ function reasonOf(code: number): CloseReason | undefined {
 }
 
 export function openConnection(handlers: {
+  roomId: string
   rev: () => number
   onFrame: (frame: ServerFrame) => void
   onState: (state: ConnectionState) => void
@@ -80,6 +81,7 @@ export function openConnection(handlers: {
     url.protocol = location.protocol === 'https:'
       ? 'wss:'
       : 'ws:'
+    url.searchParams.set('room', handlers.roomId)
     if (rev > 0)
       url.searchParams.set('rev', String(rev))
     const current = new WebSocket(url)

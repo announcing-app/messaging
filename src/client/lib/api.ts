@@ -16,6 +16,31 @@ export class ApiError extends Error {
   }
 }
 
+interface Speaker {
+  roomId: string
+  onMoved: () => void
+}
+
+let speaker: Speaker | undefined
+
+export function speakFor(roomId: string, onMoved: () => void): void {
+  speaker = { roomId, onMoved }
+}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers)
+  if (speaker)
+    headers.set('X-Room', speaker.roomId)
+  const response = await fetch(path, { ...init, headers })
+  if (response.ok)
+    return response
+  const error = await failure(response)
+  if (error.code !== 'moved' || !speaker)
+    throw error
+  speaker.onMoved()
+  return await new Promise(() => {})
+}
+
 export function errorCode(error: unknown): ApiErrorCode | undefined {
   return error instanceof ApiError
     ? error.code
@@ -43,10 +68,7 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
-  if (!response.ok)
-    throw await failure(response)
-  return await read(response) as T
+  return await read(await request(path, init)) as T
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -66,8 +88,5 @@ export async function postForm<T>(path: string, form: FormData, signal: AbortSig
 }
 
 export async function getBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
-  const response = await fetch(path)
-  if (!response.ok)
-    throw await failure(response)
-  return new Uint8Array(await response.arrayBuffer())
+  return new Uint8Array(await (await request(path)).arrayBuffer())
 }

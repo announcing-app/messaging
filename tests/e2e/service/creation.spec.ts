@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test'
 import { createServer } from 'node:http'
-import { LOCAL_TURNSTILE_URL } from '../../src/shared/local.ts'
-import { expect, test } from './support/fixtures.ts'
-import { createRoom, horizontalOverflow, openRoom, submitRoom } from './support/flows.ts'
-import { operator } from './support/operator.ts'
-import { site } from './support/site.ts'
+import { LOCAL_TURNSTILE_URL } from '../../../src/shared/local.ts'
+import { expect, test } from '../support/fixtures.ts'
+import { createRoom, horizontalOverflow, openRoom, submitRoom } from '../support/flows.ts'
+import { operator } from '../support/operator.ts'
+import { site } from '../support/site.ts'
 
 test.skip(site.external, 'These tests change the settings of the whole service')
 test.describe.configure({ mode: 'serial' })
@@ -134,6 +134,22 @@ test.describe('creating a room without a code', () => {
       { secret: 'secret-key', response: 'token 1' },
       { secret: 'secret-key', response: 'token 2' },
     ])
+  })
+
+  test('takes passing Turnstile even when the page was open before it was needed', async ({ device }) => {
+    await operator('turnstile', '--remove')
+    const { page } = await device()
+    await fakeTurnstile(page)
+    await page.goto(site.base)
+    await page.getByLabel('Room name').fill('Still open')
+    await expect(page.getByTestId('challenge')).toHaveCount(0)
+    await operator('turnstile', 'site-key', 'secret-key')
+    await page.getByTestId('create-room').click()
+    await expect(page.getByTestId('notice')).toContainText('could not confirm that you are a person')
+    await expect(page.getByTestId('challenge')).toHaveText('Turnstile for site-key')
+    await expect(page.getByTestId('create-room')).toBeDisabled()
+    await page.evaluate('solve()')
+    await submitRoom(page, 'Still open')
   })
 
   test('says so when Turnstile cannot be loaded', async ({ device }) => {

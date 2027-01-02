@@ -36,6 +36,7 @@ BASE_DOMAIN has to be set for staging and production.`
 const DAY = 24 * 60 * 60 * 1000
 const PATIENCE = 60_000
 const PAUSE = 2000
+const CHUNK = 40
 const NAMES: Record<string, string> = { staging: 'messaging-staging', production: 'messaging' }
 
 class Problem extends Error {}
@@ -128,63 +129,99 @@ function knock({ origin }: Target): Promise<number> {
   })
 }
 
-async function runAll(target: Target, commands: OperatorCommand[]): Promise<OperatorResult[]> {
-  const requests = commands.map(command => ({
-    id: randomBytes(16).toString('base64url'),
-    command: JSON.stringify(command),
-  }))
-  query(
-    target,
-    `INSERT INTO operations (id, command, requested_at) SELECT value ->> 'id', value ->> 'command', ?2 FROM json_each(?1)`,
-    [
-      JSON.stringify(requests),
-      String(Date.now()),
-    ],
-  )
-  const results = new Map<string, OperatorResult>()
-  let deadline = Date.now() + PATIENCE
+async function runAll(target: Target, commands: OperatorCommand[], onResult: (index: number, result: OperatorResult) => void): Promise<void> {
+  const open = new Map(commands.map((_, index) => [
+    randomBytes(16).toString('base64url'),
+    index,
+  ]))
+  const ids = () => JSON.stringify([
+    ...open.keys(),
+  ])
+  const withdraw = () => query(target, 'DELETE FROM operations WHERE id IN (SELECT value FROM json_each(?))', [
+    ids(),
+  ])
+  const interrupted = () => {
+    withdraw()
+    process.exit(130)
+  }
+  process.once('SIGINT', interrupted)
+  process.once('SIGTERM', interrupted)
   let answer = 'nothing'
-  for (;;) {
-    try {
-      answer = `HTTP ${await knock(target)}`
+  try {
+    query(
+      target,
+      `INSERT INTO operations (id, command, requested_at)
+       SELECT value ->> 'id', value ->> 'command', CAST(unixepoch('subsec') * 1000 AS INTEGER) + key FROM json_each(?)`,
+      [
+        JSON.stringify([...open].map(([id, index]) => ({
+          id,
+          command: JSON.stringify(commands[index]),
+        }))),
+      ],
+    )
+    let deadline = Date.now() + PATIENCE
+    while (open.size > 0) {
+      try {
+        answer = `HTTP ${await knock(target)}`
+      }
+      catch (error) {
+        answer = (error as Error).message
+      }
+      const rows = query(target, 'DELETE FROM operations WHERE id IN (SELECT value FROM json_each(?)) AND result IS NOT NULL RETURNING id, result', [
+        ids(),
+      ])
+      const answers = rows.map(([id, result]) => ({
+        id: String(id),
+        index: open.get(String(id))!,
+        result: JSON.parse(String(result)) as OperatorResult,
+      }))
+      for (const { id, index, result } of answers.sort((a, b) => a.index - b.index)) {
+        open.delete(id)
+        onResult(index, result)
+      }
+      if (rows.length > 0)
+        deadline = Date.now() + PATIENCE
+      else if (Date.now() < deadline)
+        await delay(PAUSE)
+      else
+        throw new Problem(`${target.origin} did not say what became of this. Its last answer was: ${answer}`)
     }
-    catch (error) {
-      answer = (error as Error).message
-    }
-    const ids = JSON.stringify(requests.map(request => request.id).filter(id => !results.has(id)))
-    const rows = query(target, 'DELETE FROM operations WHERE id IN (SELECT value FROM json_each(?)) AND result IS NOT NULL RETURNING id, result', [ids])
-    for (const [id, result] of rows)
-      results.set(String(id), JSON.parse(String(result)) as OperatorResult)
-    if (results.size === requests.length)
-      return requests.map(request => results.get(request.id)!)
-    if (rows.length > 0) {
-      deadline = Date.now() + PATIENCE
-    }
-    else if (Date.now() < deadline) {
-      await delay(PAUSE)
-    }
-    else {
-      query(target, 'DELETE FROM operations WHERE id IN (SELECT value FROM json_each(?))', [ids])
-      throw new Problem(`${target.origin} did not run the command. Its last answer was: ${answer}`)
-    }
+  }
+  finally {
+    process.off('SIGINT', interrupted)
+    process.off('SIGTERM', interrupted)
+    if (open.size > 0)
+      withdraw()
   }
 }
 
 async function run(target: Target, command: OperatorCommand): Promise<unknown> {
-  const [result] = await runAll(target, [command])
-  if (!result!.ok)
-    throw new Problem(result!.error)
-  return result!.value
+  let answer: OperatorResult | undefined
+  await runAll(target, [command], (_, result) => answer = result)
+  if (!answer!.ok)
+    throw new Problem(answer!.error)
+  return answer!.value
 }
 
 async function deleteRooms(target: Target, rooms: string[]): Promise<void> {
-  const results = await runAll(target, rooms.map(room => ({ do: 'delete', room })))
-  for (const [index, result] of results.entries()) {
-    console.log(`${rooms[index]}: ${result.ok
-      ? 'deleted'
-      : result.error}`)
-    if (!result.ok && result.error !== NO_SUCH_ROOM)
-      process.exitCode = 1
+  const unknown = new Set(rooms)
+  try {
+    for (let start = 0; start < rooms.length; start += CHUNK) {
+      const chunk = rooms.slice(start, start + CHUNK)
+      await runAll(target, chunk.map(room => ({ do: 'delete', room })), (index, result) => {
+        const room = chunk[index]!
+        unknown.delete(room)
+        console.log(`${room}: ${result.ok
+          ? 'deleted'
+          : result.error}`)
+        if (!result.ok && result.error !== NO_SUCH_ROOM)
+          process.exitCode = 1
+      })
+    }
+  }
+  finally {
+    for (const room of unknown)
+      console.log(`${room}: unknown`)
   }
 }
 

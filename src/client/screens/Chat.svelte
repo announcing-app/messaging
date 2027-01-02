@@ -844,6 +844,7 @@
         return
       key = stored.key
       connection = openConnection({
+        roomId,
         rev: () => timeline?.rev ?? 0,
         onFrame: (frame) => {
           queue = queue.then(() => handle(frame)).catch((error: unknown) => console.error(error))

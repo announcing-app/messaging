@@ -288,6 +288,7 @@ export type ApiErrorCode =
   | 'bad_request'
   | 'too_large'
   | 'room_not_found'
+  | 'moved'
   | 'setup_unavailable'
   | 'challenge_expired'
   | 'verification_failed'

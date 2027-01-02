@@ -2,12 +2,10 @@ import type { Page } from '@playwright/test'
 import type { Device, DeviceOptions } from './support/fixtures.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join as joinPath } from 'node:path'
-import process from 'node:process'
 import { expect, test } from './support/fixtures.ts'
 import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openMember, openRoomWithPassphrase, sendMessage, sendMessages } from './support/flows.ts'
 import { site } from './support/site.ts'
+import { storedFiles } from './support/state.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -23,12 +21,6 @@ async function roomOfTwo(device: (options?: DeviceOptions) => Promise<Device>, n
 
 function texts(page: Page) {
   return page.getByTestId('message-text')
-}
-
-function stateFiles(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true, recursive: true })
-    .filter(entry => entry.isFile())
-    .map(entry => joinPath(entry.parentPath, entry.name))
 }
 
 test.describe('talking', () => {
@@ -255,8 +247,7 @@ test.describe('talking', () => {
     }
 
     test.skip(site.external, 'The files of a deployed environment cannot be read')
-    const directory = process.env.LOCAL_STATE_DIR!
-    const holds = (needle: Buffer) => stateFiles(directory).filter(file => readFileSync(file).includes(needle))
+    const holds = (needle: Buffer) => storedFiles().filter(({ data }) => data.includes(needle)).map(({ path }) => path)
     await expect.poll(() => holds(Buffer.from(sent!.body!)).length).toBeGreaterThan(0)
     expect(holds(Buffer.from(secret))).toEqual([])
     expect(holds(Buffer.from('ひみつ'))).toEqual([])

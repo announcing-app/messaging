@@ -39,25 +39,28 @@ import { SEALED_IMAGE_MAX_SIZE, SEALED_THUMBNAIL_MAX_SIZE } from '../shared/imag
 import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
 import { generateRoomId } from '../shared/subdomain.ts'
-import { admit, alertOperator } from './creation.ts'
+import { admit, alertOperator, returnCode, tidyCreation } from './creation.ts'
 import { describeDevice } from './device.ts'
 import { addEntry, findEntry, removeEntry } from './directory.ts'
 import { roomManifest } from './manifest.ts'
-import { runOperations } from './operator.ts'
+import { runOperations, tidyOperations } from './operator.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
 import { readSettings } from './settings.ts'
 import { isObject, parseAuthentication, parsePush, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
 
-interface App { Bindings: Env }
-type Ctx = Context<App>
-
 type Place =
   | { kind: 'base' }
   | { kind: 'room', id: string }
   | { kind: 'moved', label: string }
   | { kind: 'none' }
+
+interface App {
+  Bindings: Env
+  Variables: { place?: Promise<Place> }
+}
+type Ctx = Context<App>
 
 const PASS_COOKIE = 'pass'
 const PASS_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
@@ -77,7 +80,7 @@ function siteOf(c: Ctx) {
   return resolveSite(new URL(c.req.url).hostname, c.env.BASE_DOMAIN)
 }
 
-async function placeOf(c: Ctx): Promise<Place> {
+async function findPlace(c: Ctx): Promise<Place> {
   const site = siteOf(c)
   if (site.kind !== 'room')
     return site
@@ -88,6 +91,15 @@ async function placeOf(c: Ctx): Promise<Place> {
   return label === site.label
     ? { kind: 'room', id: entry.id }
     : { kind: 'moved', label }
+}
+
+function placeOf(c: Ctx): Promise<Place> {
+  const known = c.get('place')
+  if (known)
+    return known
+  const place = findPlace(c)
+  c.set('place', place)
+  return place
 }
 
 function roomOrigin(c: Ctx, label: string): string {
@@ -182,6 +194,16 @@ const limitImageBody = limitBody(MAX_IMAGE_BODY_SIZE)
 app.use('/api/*', (c, next) => c.req.path === IMAGES_PATH
   ? limitImageBody(c, next)
   : limitSmallBody(c, next))
+
+app.use('/api/room/*', async (c, next) => {
+  const expected = c.req.header('X-Room')
+  if (expected !== undefined) {
+    const place = await placeOf(c)
+    if (place.kind !== 'room' || place.id !== expected)
+      return failure(c, 'moved', 409)
+  }
+  await next()
+})
 
 app.get('/api/site', async (c) => {
   const place = await placeOf(c)
@@ -281,9 +303,12 @@ app.post('/api/rooms', async (c) => {
       c.executionCtx.waitUntil(alertOperator(settings.alerts, text))
   }
   const room = await createRoom(c, name, location)
-  return room
-    ? c.json<CreateRoomResponse>(room, 201)
-    : failure(c, 'unavailable', 503)
+  if (!room) {
+    if (admission.code)
+      await returnCode(c.env.DB, admission.code)
+    return failure(c, 'unavailable', 503)
+  }
+  return c.json<CreateRoomResponse>(room, 201)
 })
 
 app.get('/api/rooms/:id', async (c) => {
@@ -301,12 +326,14 @@ app.get('/api/rooms/:id', async (c) => {
 app.post('/api/operations', async (c) => {
   if (siteOf(c).kind !== 'base')
     return failure(c, 'not_found', 404)
-  await runOperations({
+  const running = runOperations({
     db: c.env.DB,
     rooms: c.executionCtx.exports.Room,
     domain: c.env.BASE_DOMAIN,
     now: Date.now(),
   })
+  c.executionCtx.waitUntil(running)
+  await running
   return c.json({})
 })
 
@@ -617,11 +644,8 @@ app.get('/api/room/socket', async (c) => {
   if (c.req.header('Origin') !== url.origin)
     return failure(c, 'bad_origin', 403)
   const place = await placeOf(c)
-  if (place.kind !== 'room') {
-    return closedSocket(place.kind === 'moved'
-      ? 'moved'
-      : 'deleted')
-  }
+  if (place.kind !== 'room' || (c.req.query('room') ?? place.id) !== place.id)
+    return closedSocket('moved')
   const headers = new Headers({ Upgrade: 'websocket' })
   const passToken = passOf(c)
   if (passToken)
@@ -911,4 +935,10 @@ app.post('/api/room/invite/finish', async (c) => {
 
 app.all('/api/*', c => failure(c, 'not_found', 404))
 
-export default app
+export default {
+  fetch: app.fetch,
+  async scheduled(controller, env) {
+    await tidyCreation(env.DB, controller.scheduledTime)
+    await tidyOperations(env.DB, controller.scheduledTime)
+  },
+} satisfies ExportedHandler<Env>

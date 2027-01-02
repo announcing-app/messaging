@@ -22,7 +22,6 @@ import {
   sealedBody,
   sendImage,
   setPassphrase,
-  upgrade,
 } from './support/client.ts'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -316,6 +315,27 @@ describe('a room in which nobody writes', () => {
     expect(await alarmAt()).toBe(warned + NOTICE_PERIOD.idle)
   })
 
+  it('keeps trying to warn a device until the room is gone', async () => {
+    const start = Date.now()
+    const service = new SoftPushService()
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => service.handle(new Request(input as string, init as RequestInit)))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { owner, roomId, tick, alarmAt } = await shared(start)
+    const origin = roomOrigin(roomId)
+    const { publicKey } = (await owner.get<PushKeyResponse>(`${origin}/api/room/push`)).body
+    const { endpoint, ...keys } = await service.subscribe(publicKey)
+    await owner.post(`${origin}/api/room/push`, { endpoint, ...keys, fallback: 'New message' })
+
+    const warned = start + 184 * DAY
+    service.answer(endpoint, ...Array.from({ length: 7 }, () => ({ status: 503 })))
+    for (let now = warned; service.received(endpoint).length === 0; now = (await alarmAt())!) {
+      expect(now).toBeLessThan(warned + 5 * DAY)
+      await tick(now)
+    }
+    expect(service.planned(endpoint)).toBe(0)
+    expect(await alarmAt()).toBe(warned + 31 * DAY)
+  })
+
   it('keeps its own date while the alarm is used for notifications', async () => {
     const start = Date.now()
     const service = new SoftPushService()
@@ -467,17 +487,34 @@ describe('the object of a room', () => {
     expect(await alarmAt()).toBe(start + DAY)
   })
 
-  it('tells a page that comes back to a deleted room', async () => {
-    const response = await upgrade(new Browser(), 'k7m2p9xr')
-    expect(response.status).toBe(101)
-    const socket = response.webSocket!
-    const frames: string[] = []
-    const closed = new Promise<number>(resolve => socket.addEventListener('close', event => resolve(event.code)))
-    socket.addEventListener('message', event => frames.push(String(event.data)))
-    socket.accept()
-    expect(await closed).toBe(4410)
-    expect(frames.map(frame => JSON.parse(frame) as unknown)).toEqual([
-      { t: 'closed', reason: 'deleted' },
-    ])
+  it('never says that a room is deleted unless it is the room itself that says so', async () => {
+    const { owner, roomId, stub } = await opened(Date.now())
+    await stub.erase()
+    const late = await connect(owner, roomId)
+    expect(await late.expect('closed')).toEqual({ t: 'closed', reason: 'moved' })
+    expect(await late.closed).toBe(4421)
+  })
+
+  it('takes over a room that the version before the rules made', async () => {
+    const start = Date.now()
+    const { owner, roomId, stub, alarmAt } = await opened(start)
+    const guest = await addMember(owner, roomId)
+    await write(guest.browser, roomId)
+    await runInDurableObject(stub, async (_, state) => {
+      const { sql, kv } = state.storage
+      sql.exec('ALTER TABLE users DROP COLUMN wrote_at')
+      for (const column of ['capacity_fixed', 'closed_at', 'alias'])
+        sql.exec(`ALTER TABLE room DROP COLUMN ${column}`)
+      kv.put('schema_version', 10)
+      await state.storage.deleteAlarm()
+    })
+    await evictDurableObject(stub)
+    expect((await owner.site(roomId)).body).toMatchObject({
+      session: { admin: true },
+    })
+    expect(await alarmAt()).toBe(start + QUIET_PERIOD.idle)
+    const writers = await runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec<{ id: string }>('SELECT id FROM users WHERE wrote_at IS NOT NULL').toArray().map(row => row.id))
+    expect(writers).toEqual([guest.userId])
   })
 })
