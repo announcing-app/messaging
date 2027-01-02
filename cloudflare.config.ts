@@ -4,6 +4,7 @@ import { baseDomainFor, isDeployed, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST, LOCAL_TU
 import * as entrypoint from './src/worker/index.ts' with { type: 'cf-worker' }
 
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+const REQUESTS_PER_MINUTE = 3000
 const PUSH_HOSTS = [
   'fcm.googleapis.com',
   '*.push.apple.com',
@@ -49,6 +50,17 @@ export default defineConfig(({ mode }) => {
         DB: bindings.d1(deployed
           ? { name }
           : { name, id: LOCAL_DATABASE_ID }),
+        REQUESTS: bindings.rateLimit({
+          namespace: mode === 'production'
+            ? '72701'
+            : '72702',
+          simple: {
+            limit: deployed
+              ? REQUESTS_PER_MINUTE
+              : 1_000_000,
+            period: 60,
+          },
+        }),
         PUSH_HOSTS: bindings.text((deployed
           ? PUSH_HOSTS
           : [...PUSH_HOSTS, LOCAL_PUSH_HOST]).join(' ')),

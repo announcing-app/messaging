@@ -43,6 +43,7 @@
   let masterKey: Uint8Array<ArrayBuffer> | undefined
   let entry: Prepared<AuthOptionsResponse> | undefined
   let actions = 0
+  let gone = false
 
   const full = $derived(view !== undefined && view.members.filter(member => member.status !== 'suspended').length >= view.memberLimit)
   const selected = $derived(view?.members.find(member => member.userId === selectedId))
@@ -117,7 +118,9 @@
         ? notice(error)
         : passkeyNotice(error, m.error_passkey_cancelled()))
     }
-    if (!key)
+    if (gone)
+      key?.fill(0)
+    if (gone || !key)
       return lock(m.enter_locked())
     try {
       view = await fetchAdmin(roomId)
@@ -125,6 +128,10 @@
     catch (error) {
       key.fill(0)
       return lock(notice(error))
+    }
+    if (gone) {
+      key.fill(0)
+      return
     }
     masterKey = key
     roomName = view.roomName
@@ -267,7 +274,10 @@
 
   onMount(prepareQuietly)
 
-  onDestroy(() => masterKey?.fill(0))
+  onDestroy(() => {
+    gone = true
+    masterKey?.fill(0)
+  })
 </script>
 
 <div class='screen' data-testid='admin' data-phase={phase}>
@@ -353,6 +363,7 @@
             autocapitalize='off'
             autocorrect='off'
             spellcheck='false'
+            writingsuggestions='false'
             required
           />
         </label>
@@ -377,7 +388,7 @@
         <form onsubmit={inviteNew}>
           <label>
             <span>{m.invite_name_label()}</span>
-            <input type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
+            <input spellcheck='false' writingsuggestions='false' type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
           </label>
           <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
           <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
@@ -398,6 +409,9 @@
               <span class='who'>
                 <span class='name'>{nameOf(member)}</span>
                 <span class='tags'>
+                  {#if member.displayName && member.displayName !== member.name}
+                    <span data-testid='shown-as'>{m.member_shown_as({ name: member.displayName })}</span>
+                  {/if}
                   {#if member.userId === view.userId}
                     <span>{m.member_you()}</span>
                   {/if}
@@ -454,7 +468,7 @@
       <form onsubmit={changeRoomName}>
         <label>
           <span>{m.base_create_name()}</span>
-          <input type='text' bind:value={roomName} data-testid='room-name-input' autocomplete='off' required />
+          <input spellcheck='false' writingsuggestions='false' type='text' bind:value={roomName} data-testid='room-name-input' autocomplete='off' required />
         </label>
         <p class='note'>{m.room_name_note()}</p>
         <button type='submit' class='secondary' data-testid='save-room-name' disabled={phase !== 'ready'}>{m.room_name_save()}</button>

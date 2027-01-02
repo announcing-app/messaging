@@ -69,6 +69,7 @@ describe('the admin area', () => {
       {
         userId: before.body.userId,
         name: SEALED_NAME,
+        displayName: null,
         admin: true,
         status: 'active',
         invite: null,
@@ -174,6 +175,7 @@ describe('inviting a member', () => {
     expect(listed).toMatchObject({
       userId: created.userId,
       name: SEALED_NAME,
+      displayName: null,
       admin: false,
       status: 'invited',
     })
@@ -221,6 +223,7 @@ describe('inviting a member', () => {
     expect((await adminState(admin, roomId)).body.members[1]).toEqual({
       userId: created.userId,
       name: SEALED_NAME,
+      displayName: null,
       admin: false,
       status: 'active',
       invite: null,

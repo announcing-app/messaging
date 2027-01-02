@@ -4,7 +4,7 @@
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
   import { PASSKEY_LIMIT } from '../../shared/api.ts'
-  import { ApiError } from '../lib/api.ts'
+  import { ApiError, wasRefused } from '../lib/api.ts'
   import { discardPasskey, fetchPasses, fetchPasskeys, finishAddition, prepareAddition, prepareEntry, readKeyMaterial, readMasterKey, revokeOwnPass } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { createPasskey, passkeyFailure, passkeysAvailable } from '../lib/passkey.ts'
@@ -17,7 +17,7 @@
   import Notifications from './Notifications.svelte'
   import Profile from './Profile.svelte'
 
-  const { roomId, userId, legal, notifications, showSteps, onNotifications, onBack, onLeft }: {
+  const { roomId, userId, legal, notifications, showSteps, onNotifications, onBack, onLeft, onSignedOut }: {
     roomId: string
     userId: string
     legal: LegalLinks
@@ -26,6 +26,7 @@
     onNotifications: (value: NotificationState) => void
     onBack: () => void
     onLeft: () => void
+    onSignedOut: () => void
   } = $props()
 
   type Phase = 'ready' | 'working' | 'confirm'
@@ -44,6 +45,7 @@
   let passes = $state<PassSummary[]>()
   let revoking = $state(false)
   let pending: Pending | undefined
+  let gone = false
 
   const full = $derived(passkeys !== undefined && passkeys.count >= passkeys.limit)
 
@@ -69,10 +71,13 @@
       stop(undefined)
     }
     catch (error) {
-      discardPasskey(current.addition.options.rp.id, current.created)
-      stop(error instanceof ApiError
-        ? apiNotice(error)
-        : m.error_generic())
+      if (wasRefused(error)) {
+        discardPasskey(current.addition.options.rp.id, current.created)
+        stop(apiNotice(error))
+        return
+      }
+      stop(m.passkeys_unsure())
+      fetchPasskeys().then(value => passkeys = value).catch(() => {})
     }
   }
 
@@ -115,7 +120,9 @@
         ? apiNotice(error)
         : passkeyNotice(error, m.error_passkey_cancelled()))
     }
-    if (!masterKey)
+    if (gone)
+      masterKey?.fill(0)
+    if (gone || !masterKey)
       return stop(m.enter_locked())
 
     let addition: AddPasskeyOptionsResponse
@@ -133,6 +140,10 @@
         : passkeyNotice(error, m.error_passkey_cancelled()))
     }
 
+    if (gone) {
+      masterKey.fill(0)
+      return
+    }
     pending = { masterKey, addition, created }
     if (!created.prfEnabled)
       return storeUnsupported(pending)
@@ -141,10 +152,15 @@
     await confirm()
   }
 
-  async function signOut(passId: number) {
+  async function signOut(pass: PassSummary) {
     revoking = true
     try {
-      passes = (await revokeOwnPass(passId)).passes
+      const rest = (await revokeOwnPass(pass.id)).passes
+      if (pass.current) {
+        onSignedOut()
+        return
+      }
+      passes = rest
     }
     catch {
       message = m.error_generic()
@@ -162,7 +178,10 @@
     }
   })
 
-  onDestroy(() => pending?.masterKey.fill(0))
+  onDestroy(() => {
+    gone = true
+    pending?.masterKey.fill(0)
+  })
 </script>
 
 <div class='screen' data-testid='settings' data-phase={phase}>

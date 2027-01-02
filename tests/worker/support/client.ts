@@ -298,7 +298,7 @@ export class ChatSocket {
   }
 }
 
-export async function upgrade(browser: Browser, roomId: string, options: { rev?: number, room?: string, origin?: string } = {}): Promise<Response> {
+export async function upgrade(browser: Browser, roomId: string, options: { rev?: number, room?: string, member?: string, origin?: string } = {}): Promise<Response> {
   const origin = roomOrigin(roomId)
   const jar = browser.cookies.get(origin)
   const url = new URL('/api/room/socket', origin)
@@ -306,6 +306,8 @@ export async function upgrade(browser: Browser, roomId: string, options: { rev?:
     url.searchParams.set('rev', String(options.rev))
   if (options.room !== undefined)
     url.searchParams.set('room', options.room)
+  if (options.member !== undefined)
+    url.searchParams.set('member', options.member)
   return await exports.default.fetch(url.href, {
     headers: {
       'Upgrade': 'websocket',

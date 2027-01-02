@@ -4,6 +4,12 @@ import { SvelteMap } from 'svelte/reactivity'
 const CONCURRENT = 4
 const KEPT = 150
 
+type Subject = Pick<Picture, 'id' | 'sender'>
+
+function keyOf({ sender, id }: Subject): string {
+  return `${sender}.${id}`
+}
+
 export class Thumbnails {
   readonly #load: (picture: Picture) => Promise<Blob>
   readonly #kept: number
@@ -18,26 +24,27 @@ export class Thumbnails {
     this.#kept = kept
   }
 
-  url(id: string): string | undefined {
-    return this.#urls.get(id)
+  url(picture: Subject): string | undefined {
+    return this.#urls.get(keyOf(picture))
   }
 
   show(picture: Picture): void {
-    const { id } = picture
-    this.#shown.set(id, { picture, count: (this.#shown.get(id)?.count ?? 0) + 1 })
-    this.#idle.delete(id)
+    const key = keyOf(picture)
+    this.#shown.set(key, { picture, count: (this.#shown.get(key)?.count ?? 0) + 1 })
+    this.#idle.delete(key)
     this.#want(picture)
   }
 
-  hide(id: string): void {
-    const shown = this.#shown.get(id)
+  hide(picture: Subject): void {
+    const key = keyOf(picture)
+    const shown = this.#shown.get(key)
     if (shown && shown.count > 1) {
       shown.count--
       return
     }
-    this.#shown.delete(id)
-    this.#waiting.delete(id)
-    this.#rest(id)
+    this.#shown.delete(key)
+    this.#waiting.delete(key)
+    this.#rest(key)
   }
 
   retry(): void {
@@ -45,73 +52,79 @@ export class Thumbnails {
       this.#want(picture)
   }
 
-  put(id: string, thumbnail: Blob): void {
-    this.forget(id)
-    this.#urls.set(id, URL.createObjectURL(thumbnail))
-    this.#rest(id)
+  put(picture: Subject, thumbnail: Blob): void {
+    this.forget(picture)
+    const key = keyOf(picture)
+    this.#urls.set(key, URL.createObjectURL(thumbnail))
+    this.#rest(key)
   }
 
-  forget(id: string): void {
-    this.#waiting.delete(id)
-    this.#loading.delete(id)
-    this.#idle.delete(id)
-    const url = this.#urls.get(id)
-    if (url === undefined)
-      return
-    URL.revokeObjectURL(url)
-    this.#urls.delete(id)
+  forget(picture: Subject): void {
+    this.#drop(keyOf(picture))
   }
 
   clear(): void {
     this.#waiting.clear()
     this.#loading.clear()
-    for (const id of [
+    for (const key of [
       ...this.#urls.keys(),
     ])
-      this.forget(id)
+      this.#drop(key)
+  }
+
+  #drop(key: string): void {
+    this.#waiting.delete(key)
+    this.#loading.delete(key)
+    this.#idle.delete(key)
+    const url = this.#urls.get(key)
+    if (url === undefined)
+      return
+    URL.revokeObjectURL(url)
+    this.#urls.delete(key)
   }
 
   #want(picture: Picture): void {
-    if (this.#urls.has(picture.id) || this.#loading.has(picture.id))
+    const key = keyOf(picture)
+    if (this.#urls.has(key) || this.#loading.has(key))
       return
-    this.#waiting.set(picture.id, picture)
+    this.#waiting.set(key, picture)
     this.#next()
   }
 
-  #rest(id: string): void {
-    if (!this.#urls.has(id) || this.#shown.has(id))
+  #rest(key: string): void {
+    if (!this.#urls.has(key) || this.#shown.has(key))
       return
-    this.#idle.add(id)
+    this.#idle.add(key)
     for (const oldest of this.#idle) {
       if (this.#idle.size <= this.#kept)
         break
-      this.forget(oldest)
+      this.#drop(oldest)
     }
   }
 
   #next(): void {
-    for (const [id, picture] of this.#waiting) {
+    for (const [key, picture] of this.#waiting) {
       if (this.#loading.size >= CONCURRENT)
         break
-      this.#waiting.delete(id)
+      this.#waiting.delete(key)
       void this.#fetch(picture)
     }
   }
 
   async #fetch(picture: Picture): Promise<void> {
-    const { id } = picture
-    const turn = Symbol(id)
-    this.#loading.set(id, turn)
+    const key = keyOf(picture)
+    const turn = Symbol(key)
+    this.#loading.set(key, turn)
     let thumbnail: Blob | undefined
     try {
       thumbnail = await this.#load(picture)
     }
     catch {}
-    if (this.#loading.get(id) === turn) {
+    if (this.#loading.get(key) === turn) {
       if (thumbnail)
-        this.put(id, thumbnail)
+        this.put(picture, thumbnail)
       else
-        this.#loading.delete(id)
+        this.#loading.delete(key)
     }
     this.#next()
   }

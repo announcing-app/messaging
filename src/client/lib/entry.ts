@@ -20,7 +20,7 @@ import { createMasterKey, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey }
 import { sealText } from '../crypto/sealed.ts'
 import { errorCode, get, post } from './api.ts'
 import { clearMasterKey, saveMasterKey } from './keystore.ts'
-import { createPasskey, localRequest, usePasskey } from './passkey.ts'
+import { createPasskey, localRequest, once, usePasskey } from './passkey.ts'
 
 const FRESHNESS_MARGIN = 60 * 1000
 
@@ -111,7 +111,7 @@ export async function finishSetup(input: {
   name: string
 }): Promise<RoomSession> {
   const { roomId, setup: { userId } } = input
-  const { key, wrapped } = await createMasterKey(input.keyMaterial, { roomId, userId })
+  const { key, wrapped } = await once(input.keyMaterial, prf => createMasterKey(prf, { roomId, userId }))
   const body: SetupFinishRequest = {
     setupToken: input.setupToken,
     credential: input.created.credential,
@@ -119,7 +119,12 @@ export async function finishSetup(input: {
     name: await sealText(key, { purpose: 'username', roomId, id: userId }, input.name),
   }
   const { session } = await post<SetupFinishResponse>('/api/room/setup/finish', body)
-  await saveMasterKey({ key, keyVersion: wrapped.keyVersion })
+  await saveMasterKey({
+    key,
+    keyVersion: wrapped.keyVersion,
+    roomId,
+    userId,
+  })
   return session
 }
 
@@ -165,8 +170,13 @@ export async function enterRoom(roomId: string, entry: AuthOptionsResponse): Pro
   if (!prf)
     return { kind: 'locked', session }
   try {
-    const key = await unwrapMasterKey(wrappedKey, prf, { roomId, userId: session.userId })
-    await saveMasterKey({ key, keyVersion: wrappedKey.keyVersion })
+    const key = await once(prf, prf => unwrapMasterKey(wrappedKey, prf, { roomId, userId: session.userId }))
+    await saveMasterKey({
+      key,
+      keyVersion: wrappedKey.keyVersion,
+      roomId,
+      userId: session.userId,
+    })
   }
   catch {
     return { kind: 'locked', session }
@@ -187,6 +197,14 @@ export async function revokeOwnPass(passId: number): Promise<PassesResponse> {
   return await post<PassesResponse>('/api/room/passes/revoke', body)
 }
 
+export async function signOutHere(): Promise<void> {
+  const { passes } = await fetchPasses()
+  const current = passes.find(pass => pass.current)
+  if (current)
+    await revokeOwnPass(current.id)
+  await clearMasterKey()
+}
+
 export async function leaveRoom(): Promise<void> {
   await post('/api/room/leave')
   await clearMasterKey()
@@ -205,7 +223,7 @@ export async function readMasterKey(roomId: string, entry: AuthOptionsResponse):
   if (result.kind !== 'verified' || !result.prf)
     return undefined
   try {
-    return await unwrapMasterKeyBytes(result.wrappedKey, result.prf, { roomId, userId: result.session.userId })
+    return await once(result.prf, prf => unwrapMasterKeyBytes(result.wrappedKey, prf, { roomId, userId: result.session.userId }))
   }
   catch {
     return undefined
@@ -225,13 +243,13 @@ export async function finishAddition(input: {
 }): Promise<PasskeysResponse> {
   const body: AddPasskeyFinishRequest = {
     credential: input.created.credential,
-    wrappedKey: await wrapMasterKey(input.masterKey, input.keyMaterial, { roomId: input.roomId, userId: input.addition.userId }),
+    wrappedKey: await once(input.keyMaterial, prf => wrapMasterKey(input.masterKey, prf, { roomId: input.roomId, userId: input.addition.userId })),
   }
   return await post<PasskeysResponse>('/api/room/passkeys/finish', body)
 }
 
 export type FoundRoom =
-  | { kind: 'found', origin: string }
+  | { kind: 'found', label: string }
   | { kind: 'deleted' }
   | { kind: 'unknown' }
 
@@ -241,8 +259,8 @@ export async function findRoom(baseDomain: string): Promise<FoundRoom> {
   if (!handle)
     return { kind: 'unknown' }
   try {
-    const { origin } = await get<RoomAddressResponse>(`/api/rooms/${handle.roomId}`)
-    return { kind: 'found', origin }
+    const { label } = await get<RoomAddressResponse>(`/api/rooms/${handle.roomId}`)
+    return { kind: 'found', label }
   }
   catch (error) {
     if (errorCode(error) !== 'room_not_found')

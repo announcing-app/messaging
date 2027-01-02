@@ -16,7 +16,7 @@
   let dialog = $state<HTMLDialogElement>()
   let full = $state<string>()
   let failed = $state(false)
-  const src = $derived(full ?? thumbnails.url(picture.id))
+  const src = $derived(full ?? thumbnails.url(picture))
 
   onMount(() => {
     let closed = false

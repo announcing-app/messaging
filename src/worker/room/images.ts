@@ -8,6 +8,7 @@ export type ImagePart = 'image' | 'thumbnail'
 export interface SealedImage {
   id: string
   body: string
+  preview: string | undefined
   thumbnail: ArrayBuffer
   image: ArrayBuffer
 }

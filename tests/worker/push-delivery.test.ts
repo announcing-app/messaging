@@ -30,7 +30,7 @@ function pushMessage(body = 'New message'): PushMessage {
         preview: null,
         sender: {
           userId: randomToken(16),
-          name: null,
+          name: 'n'.repeat(254),
           displayName: null,
         },
         unread: 1,

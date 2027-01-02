@@ -4,16 +4,19 @@
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { speakFor } from '../lib/api.ts'
+  import { speakAs, speakFor } from '../lib/api.ts'
   import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
-  import { readInviteSecret } from '../lib/invites.ts'
-  import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
+  import { peekInvite, readInviteSecret } from '../lib/invites.ts'
+  import { clearMasterKey, loadMasterKey, saveRoomName } from '../lib/keystore.ts'
+  import { fullName, openNames } from '../lib/names.ts'
   import { forgetNotifications, resumeNotifications } from '../lib/notifications.ts'
+  import { fetchProfile } from '../lib/profile.ts'
   import { Thumbnails } from '../lib/thumbnails.ts'
   import { m } from '../paraglide/messages.js'
   import Admin from './Admin.svelte'
   import Chat from './Chat.svelte'
+  import Clash from './Clash.svelte'
   import Enter from './Enter.svelte'
   import Images from './Images.svelte'
   import Join from './Join.svelte'
@@ -36,6 +39,8 @@
   let unlocked = $state<boolean>()
   let view = $state<'home' | 'settings' | 'admin' | 'images'>('home')
   let farewell = $state<'left' | 'deleted'>()
+  let unsure = $state(false)
+  let clash = $state<string>()
   let notifications = $state<NotificationState>()
   let showSteps = $state(false)
   let memberChanges = $state(0)
@@ -54,9 +59,14 @@
 
   function opened() {
     unlocked = true
+    unsure = false
+    clash = undefined
     clearSetupLink()
-    if (session)
+    if (session) {
+      speakAs(session.userId)
       renamePasskeys(props.roomId, session.userId, session.roomName)
+      saveRoomName(session.roomName).catch((error: unknown) => console.error(error))
+    }
     resumeNotifications().then(value => notifications = value).catch((error: unknown) => console.error(error))
   }
 
@@ -70,8 +80,15 @@
     thumbnails.clear()
     notifications = undefined
     session = null
+    speakAs(undefined)
     unlocked = false
+    clash = undefined
     view = 'home'
+  }
+
+  async function signedOut() {
+    await clearMasterKey().catch(() => {})
+    forget()
   }
 
   function followLink() {
@@ -104,6 +121,25 @@
       return
     session = { ...session, roomName }
     renamePasskeys(props.roomId, session.userId, roomName)
+    saveRoomName(roomName).catch((error: unknown) => console.error(error))
+  }
+
+  async function ownName(userId: string): Promise<string> {
+    const key = await loadMasterKey(props.roomId, userId)
+    const profile = await fetchProfile()
+    return (key && fullName(await openNames(key, props.roomId, { userId, ...profile }))) ?? m.chat_a_member()
+  }
+
+  async function findClash(): Promise<string | undefined> {
+    if (!session || !inviteSecret)
+      return undefined
+    try {
+      await peekInvite(inviteSecret)
+      return await ownName(session.userId)
+    }
+    catch {
+      return undefined
+    }
   }
 
   async function ended(reason: CloseReason) {
@@ -129,12 +165,14 @@
         await clearMasterKey()
         await forgetNotifications()
       }
-      unlocked = await loadMasterKey() !== undefined
+      const key = await loadMasterKey(props.roomId, session?.userId)
+      clash = key && await findClash()
+      unlocked = key !== undefined
     }
     catch {
       unlocked = false
     }
-    if (session && unlocked)
+    if (session && unlocked && clash === undefined)
       opened()
   })
 
@@ -152,6 +190,8 @@
 
 {#if unlocked === undefined}
   <p data-testid='loading'>{m.loading()}</p>
+{:else if session && unlocked && clash !== undefined}
+  <Clash name={clash} onStay={opened} onSignedOut={signedOut} />
 {:else if session && unlocked}
   {#if view === 'settings'}
     <Settings
@@ -163,6 +203,7 @@
       onNotifications={value => notifications = value}
       onBack={() => view = 'home'}
       onLeft={() => part('left')}
+      onSignedOut={signedOut}
     />
   {:else if view === 'admin' && session.admin}
     <Admin
@@ -201,12 +242,12 @@
   <h1 data-testid='left'>{m.left_body()}</h1>
 {:else if farewell === 'deleted'}
   <h1 data-testid='deleted'>{m.deleted_body()}</h1>
-{:else if inviteSecret && !session}
-  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} />
-{:else if setupToken && !session}
-  <Setup roomId={props.roomId} {setupToken} onDone={entered} />
+{:else if inviteSecret && !session && !unsure}
+  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} onUnsure={() => unsure = true} />
+{:else if setupToken && !session && !unsure}
+  <Setup roomId={props.roomId} {setupToken} onDone={entered} onUnsure={() => unsure = true} />
 {:else}
-  <Enter roomId={props.roomId} {session} onSession={value => session = value} onDone={entered} />
+  <Enter roomId={props.roomId} {session} {unsure} onSession={value => session = value} onDone={entered} onAgain={() => unsure = false} />
 {/if}
 
 <style>

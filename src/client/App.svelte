@@ -7,7 +7,7 @@
   import Base from './screens/Base.svelte'
   import OpenInBrowser from './screens/OpenInBrowser.svelte'
   import Room from './screens/Room.svelte'
-  import { fetchSite, samePage } from './site.ts'
+  import { fetchSite, thisPageAt } from './site.ts'
 
   const FORGET_LIMIT = 3000
 
@@ -27,7 +27,7 @@
     const value = await fetchSite()
     if (value.kind === 'moved') {
       await forgetRoom()
-      location.replace(samePage(value.origin))
+      location.replace(thisPageAt(value.label))
       return await new Promise(() => {})
     }
     if (value.kind === 'none')

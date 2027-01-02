@@ -201,6 +201,37 @@ test.describe('inviting a member', () => {
 })
 
 test.describe('what an admin action does', () => {
+  test('a lost answer costs neither the invitation nor the new passkey', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Bad reception', PASSPHRASE)
+    for (const arrives of [true, false]) {
+      const link = await inviteMember(admin.page, `Hana ${arrives}`)
+      const guest = await device()
+      await guest.page.route('**/api/room/invite/finish', async (route) => {
+        if (arrives)
+          await route.fetch()
+        await route.abort()
+      })
+      await guest.page.goto(link)
+      await answerPassphrase(guest.page, PASSPHRASE)
+      await guest.page.getByTestId('create-passkey').click()
+      await expect(guest.page.getByTestId('enter')).toContainText('The connection was lost')
+      expect(guest.authenticator.credentials()).toHaveLength(1)
+      await guest.page.unroute('**/api/room/invite/finish')
+
+      await guest.page.getByTestId('enter-room').click()
+      if (!arrives) {
+        await expect(guest.page.getByTestId('notice')).toContainText('not valid for this room')
+        await guest.page.getByTestId('link-again').click()
+        await answerPassphrase(guest.page, PASSPHRASE)
+        await guest.page.getByTestId('create-passkey').click()
+      }
+      await expect(guest.page.getByTestId('home')).toBeVisible()
+      expect(guest.authenticator.credentials()).toHaveLength(1)
+      expect(new URL(guest.page.url()).hash).toBe('')
+    }
+  })
+
   test('inviting a member again shuts their devices out until they register again', async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Lost phone', PASSPHRASE)

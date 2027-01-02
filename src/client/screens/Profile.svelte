@@ -1,10 +1,10 @@
 <script lang='ts'>
   import { onDestroy, onMount } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName } from '../../shared/api.ts'
-  import { openDisplayName, openIcon, sealDisplayName, sealIcon } from '../crypto/profile.ts'
-  import { unsealText } from '../crypto/sealed.ts'
+  import { sealDisplayName, sealIcon } from '../crypto/profile.ts'
   import { loadMasterKey } from '../lib/keystore.ts'
-  import { fetchProfile, iconUrl, makeIcon, saveProfile } from '../lib/profile.ts'
+  import { openNames } from '../lib/names.ts'
+  import { fetchProfile, iconUrl, makeIcon, openPortrait, saveProfile } from '../lib/profile.ts'
   import { m } from '../paraglide/messages.js'
   import Avatar from './Avatar.svelte'
   import Notice from './Notice.svelte'
@@ -93,9 +93,9 @@
     })
   }
 
-  async function opened<T>(action: () => Promise<T>): Promise<T | undefined> {
+  async function openedPicture(roomKey: CryptoKey, icon: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
     try {
-      return await action()
+      return await openPortrait(roomKey, binding, icon)
     }
     catch {
       return undefined
@@ -104,21 +104,17 @@
 
   onMount(async () => {
     try {
-      const roomKey = (await loadMasterKey())?.key
+      const roomKey = await loadMasterKey(roomId, userId)
       if (!roomKey)
         return
       const profile = await fetchProfile()
-      const { name: sealedName, displayName, icon } = profile
-      username = sealedName === null
-        ? undefined
-        : await opened(() => unsealText(roomKey, { purpose: 'username', roomId, id: userId }, sealedName))
-      shown = displayName === null
-        ? undefined
-        : await opened(() => openDisplayName(roomKey, binding, displayName))
+      const names = await openNames(roomKey, roomId, { userId, ...profile })
+      username = names.username
+      shown = names.displayName
       name = shown ?? ''
-      show(icon === null
+      show(profile.icon === null
         ? undefined
-        : await opened(() => openIcon(roomKey, binding, icon)))
+        : await openedPicture(roomKey, profile.icon))
       key = roomKey
       ready = true
     }
@@ -148,7 +144,7 @@
   <form onsubmit={saveName}>
     <label>
       <span>{m.profile_name_label()}</span>
-      <input type='text' bind:value={name} data-testid='display-name' autocomplete='nickname' disabled={!ready} />
+      <input spellcheck='false' writingsuggestions='false' type='text' bind:value={name} data-testid='display-name' autocomplete='nickname' disabled={!ready} />
     </label>
     <p class='hint'>{m.profile_name_hint()}</p>
     <button type='submit' class='secondary' data-testid='save-display-name' disabled={!ready || busy}>{m.profile_name_save()}</button>

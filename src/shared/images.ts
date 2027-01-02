@@ -6,6 +6,7 @@ export const SEALED_THUMBNAIL_MAX_SIZE = 64_000
 export const SEALED_OVERHEAD = 29
 export const IMAGE_PAGE_SIZE = 60
 
+export const MESSAGE_OVERHEAD = 200
 export const TEXT_RESERVE = 5_000_000
 export const STORAGE_WARNING = 0.8
 export const EXPANDED_CAPACITY = 500_000_000

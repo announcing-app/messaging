@@ -6,7 +6,9 @@ export const SEALED_MESSAGE_MAX_LENGTH = 90_000
 export const SEALED_MESSAGE_PATTERN = /^[\w-]{40,90000}$/
 export const SEALED_REACTION_PATTERN = /^[\w-]{124}$/
 export const HISTORY_PAGE_SIZE = 50
+export const HISTORY_PAGE_LENGTH = 300_000
 export const SYNC_LIMIT = 200
+export const SYNC_LENGTH = 1_000_000
 export const SOCKET_FRAME_MAX_LENGTH = 100_000
 export const SOCKETS_PER_MEMBER = 10
 export const SOCKET_PING = 'ping'
@@ -24,6 +26,7 @@ export const DELETION_NOTICES = ['unjoined', 'idle'] as const
 export type DeletionNotice = typeof DELETION_NOTICES[number]
 export const SYSTEM_KINDS = [
   'joined',
+  'returned',
   'left',
   'suspended',
   'admin_added',
@@ -55,7 +58,7 @@ export interface Reaction {
 
 export interface ChatMember {
   userId: string
-  name: string | null
+  name: string
   displayName: string | null
   icon: number | null
   admin: boolean

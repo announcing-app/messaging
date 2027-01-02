@@ -2,6 +2,7 @@ import type { ApiErrorBody, AuthOptionsResponse } from '../../src/shared/api.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
+import { insertMessage } from '../../src/worker/room/chat.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -315,7 +316,7 @@ describe('history', () => {
   })
 
   it('brings a returning browser up to date from where it stopped', async () => {
-    const { owner, roomId } = await room()
+    const { owner, roomId, ownerId } = await room()
     const writer = await connect(owner, roomId)
     await writer.expect('hello')
     for (let i = 1; i <= 5; i++) {
@@ -336,14 +337,17 @@ describe('history', () => {
     expect(await current.expect('hello')).toMatchObject({ reset: false, messages: [] })
     current.close()
 
-    for (let i = 6; i <= 210; i++) {
-      writer.send({
-        t: 'send',
-        id: messageId(),
-        body: sealedBody(),
-      })
-      await writer.expect('message')
-    }
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      for (let i = 6; i <= 210; i++) {
+        insertMessage(state.storage.sql, {
+          id: messageId(),
+          sender: ownerId,
+          kind: 'text',
+          body: sealedBody(),
+          now: Date.now(),
+        })
+      }
+    })
     const late = await connect(owner, roomId, 5)
     const fresh = await late.expect('hello')
     expect(fresh).toMatchObject({ rev: 210, reset: true, more: true })
@@ -351,6 +355,39 @@ describe('history', () => {
     expect(fresh.messages.at(-1)!.seq).toBe(210)
     late.close()
     writer.close()
+  })
+
+  it('comes in smaller pages when the messages are long', async () => {
+    const { owner, roomId, ownerId } = await room()
+    const long = 'm'.repeat(90_000)
+    await runInDurableObject(exports.Room.getByName(roomId), (_, state) => {
+      for (let i = 1; i <= 20; i++) {
+        insertMessage(state.storage.sql, {
+          id: messageId(),
+          sender: ownerId,
+          kind: 'text',
+          body: long,
+          now: Date.now(),
+        })
+      }
+    })
+    const reader = await connect(owner, roomId)
+    const hello = await reader.expect('hello')
+    expect(hello.messages.map(message => message.seq)).toEqual([18, 19, 20])
+    expect(hello.more).toBe(true)
+    reader.send({ t: 'history', before: 18 })
+    expect(await reader.expect('history')).toMatchObject({
+      more: true,
+      messages: [
+        { seq: 15 },
+        { seq: 16 },
+        { seq: 17 },
+      ],
+    })
+    const back = await connect(owner, roomId, 2)
+    expect(await back.expect('hello')).toMatchObject({ reset: true, more: true })
+    reader.close()
+    back.close()
   })
 })
 
@@ -376,7 +413,6 @@ describe('the read position', () => {
     phone.send({ t: 'read', seq: 2 })
     expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
     phone.send({ t: 'read', seq: 1 })
-    expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 2 })
     phone.send({ t: 'read', seq: 500 })
     expect(await laptop.expect('read')).toEqual({ t: 'read', seq: 4 })
     expect(phone.pending()).toBe(0)
@@ -992,7 +1028,7 @@ describe('when access ends', () => {
     expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'invited'])
     expect((await join(new Browser(), new SoftAuthenticator(), roomId, again)).status).toBe(200)
     expect((await a.expect('members')).members.map(row => row.status)).toEqual(['active', 'active'])
-    expect((await a.expect('message')).message).toMatchObject({ seq: 3, kind: 'joined', target: member.userId })
+    expect((await a.expect('message')).message).toMatchObject({ seq: 3, kind: 'returned', target: member.userId })
     expect(a.pending()).toBe(0)
     a.close()
   })

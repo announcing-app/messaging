@@ -1,18 +1,13 @@
 import type { PushData, PushMessage } from '../shared/push.ts'
+import { normalizeRoomName } from '../shared/api.ts'
 import { deletionTime } from '../shared/lifetime.ts'
 import { announcementOf } from './lib/announcement.ts'
 import { deletionText } from './lib/deletion.ts'
-import { loadMasterKey } from './lib/keystore.ts'
+import { loadMasterKey, loadRoomName } from './lib/keystore.ts'
 import { savePush } from './lib/push.ts'
 import { m } from './paraglide/messages.js'
 
 declare const self: ServiceWorkerGlobalScope
-
-interface Proposal {
-  title: string
-  body: string
-  data: PushData | null
-}
 
 interface AnyPushEvent extends PushEvent {
   readonly notification?: Notification | null
@@ -21,41 +16,39 @@ interface AnyPushEvent extends PushEvent {
 const TAG = 'messages'
 const OPENING_LIMIT = 3000
 
-function proposalOf(event: AnyPushEvent): Proposal {
-  const unknown = {
-    title: m.app_name(),
-    body: m.push_fallback(),
-    data: null,
-  }
+function proposalOf(event: AnyPushEvent): { title?: string, data?: PushData | null } {
   if (event.notification)
     return event.notification
   try {
-    return (event.data?.json() as PushMessage | undefined)?.notification ?? unknown
+    return (event.data?.json() as PushMessage | undefined)?.notification ?? {}
   }
   catch {
-    return unknown
+    return {}
   }
 }
 
 async function opened(data: PushData): Promise<string | undefined> {
   if (data.sender === null)
     return deletionText(data.kind, deletionTime(data.kind, data.sentAt))
-  const stored = await loadMasterKey()
-  return stored && await announcementOf(stored.key, data)
+  const key = await loadMasterKey(data.roomId)
+  return key && await announcementOf(key, data)
 }
 
-function afterLimit(): Promise<undefined> {
-  return new Promise(resolve => setTimeout(resolve, OPENING_LIMIT))
+async function inTime<T>(work: Promise<T | undefined>): Promise<T | undefined> {
+  return await Promise.race([
+    work.catch(() => undefined),
+    new Promise<undefined>(resolve => setTimeout(resolve, OPENING_LIMIT)),
+  ])
 }
 
 async function announce(event: AnyPushEvent): Promise<void> {
-  const { title, body, data } = proposalOf(event)
-  const text = data && await Promise.race([
-    opened(data).catch(() => undefined),
-    afterLimit(),
+  const { title, data } = proposalOf(event)
+  const [roomName, text] = await Promise.all([
+    inTime(loadRoomName()),
+    data && inTime(opened(data)),
   ])
-  await self.registration.showNotification(title, {
-    body: text ?? body,
+  await self.registration.showNotification(roomName ?? normalizeRoomName(title) ?? m.app_name(), {
+    body: text ?? m.push_fallback(),
     tag: TAG,
     renotify: true,
     icon: '/icon-192.png',

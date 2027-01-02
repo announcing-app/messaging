@@ -4,6 +4,7 @@ import { textLength } from './message.ts'
 import { sealText, unsealText } from './sealed.ts'
 
 const ELLIPSIS = '\u2026'
+const LINE_BREAK = /[\p{Cc}\u2028\u2029]/u
 
 function contextOf(binding: MessageBinding) {
   return {
@@ -34,5 +35,8 @@ export async function sealPreview(master: CryptoKey, binding: MessageBinding, te
 }
 
 export async function openPreview(master: CryptoKey, binding: MessageBinding, sealed: string): Promise<string> {
-  return await unsealText(master, contextOf(binding), sealed)
+  const text = await unsealText(master, contextOf(binding), sealed)
+  if (textLength(text) > PREVIEW_MAX_LENGTH || LINE_BREAK.test(text))
+    throw new TypeError('Malformed preview')
+  return text
 }

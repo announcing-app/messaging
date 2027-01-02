@@ -14,6 +14,7 @@ import { importMasterKey, wrapMasterKey } from '../crypto/master.ts'
 import { post } from './api.ts'
 import { prepared } from './entry.ts'
 import { saveMasterKey } from './keystore.ts'
+import { once } from './passkey.ts'
 
 const LINK_PREFIX = '#invite='
 
@@ -79,7 +80,7 @@ export async function finishInvite(input: {
   keyMaterial: ArrayBuffer
 }): Promise<RoomSession> {
   const { roomId, opened } = input
-  const wrappedKey = await wrapMasterKey(opened.masterKey, input.keyMaterial, { roomId, userId: opened.userId })
+  const wrappedKey = await once(input.keyMaterial, prf => wrapMasterKey(opened.masterKey, prf, { roomId, userId: opened.userId }))
   const body: InviteFinishRequest = {
     inviteId: opened.link.inviteId,
     verifier: opened.verifier,
@@ -87,7 +88,12 @@ export async function finishInvite(input: {
     wrappedKey,
   }
   const { session } = await post<InviteFinishResponse>('/api/room/invite/finish', body)
-  await saveMasterKey({ key: await importMasterKey(opened.masterKey), keyVersion: wrappedKey.keyVersion })
+  await saveMasterKey({
+    key: await importMasterKey(opened.masterKey),
+    keyVersion: wrappedKey.keyVersion,
+    roomId,
+    userId: opened.userId,
+  })
   opened.masterKey.fill(0)
   return session
 }

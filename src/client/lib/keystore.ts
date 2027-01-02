@@ -1,10 +1,13 @@
 const DATABASE = 'messaging'
 const STORE = 'keys'
 const MASTER = 'master'
+const ROOM_NAME = 'room-name'
 
 export interface StoredMasterKey {
   key: CryptoKey
   keyVersion: number
+  roomId: string
+  userId: string
 }
 
 function open(): Promise<IDBDatabase> {
@@ -40,12 +43,25 @@ function isStoredMasterKey(value: unknown): value is StoredMasterKey {
     && value.key instanceof CryptoKey
     && 'keyVersion' in value
     && typeof value.keyVersion === 'number'
+    && 'roomId' in value
+    && 'userId' in value
 }
 
-export async function loadMasterKey(): Promise<StoredMasterKey | undefined> {
+export async function loadMasterKey(roomId: string, userId?: string): Promise<CryptoKey | undefined> {
   const value: unknown = await run('readonly', store => store.get(MASTER))
-  return isStoredMasterKey(value)
-    ? value
+  return isStoredMasterKey(value) && value.roomId === roomId && (userId === undefined || value.userId === userId)
+    ? value.key
+    : undefined
+}
+
+export async function saveRoomName(name: string): Promise<void> {
+  await run('readwrite', store => store.put(name, ROOM_NAME))
+}
+
+export async function loadRoomName(): Promise<string | undefined> {
+  const name: unknown = await run('readonly', store => store.get(ROOM_NAME))
+  return typeof name === 'string'
+    ? name
     : undefined
 }
 
@@ -54,5 +70,5 @@ export async function saveMasterKey(value: StoredMasterKey): Promise<void> {
 }
 
 export async function clearMasterKey(): Promise<void> {
-  await run('readwrite', store => store.delete(MASTER))
+  await run('readwrite', store => store.clear())
 }

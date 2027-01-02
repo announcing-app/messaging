@@ -47,6 +47,15 @@ function prfOutput(credential: PublicKeyCredential): { enabled: boolean, first: 
   }
 }
 
+export async function once<T>(secret: ArrayBuffer, use: (secret: ArrayBuffer) => Promise<T>): Promise<T> {
+  try {
+    return await use(secret)
+  }
+  finally {
+    new Uint8Array(secret).fill(0)
+  }
+}
+
 export function passkeysAvailable(): boolean {
   return typeof PublicKeyCredential === 'function' && typeof navigator.credentials?.create === 'function'
 }

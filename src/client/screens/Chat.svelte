@@ -1,8 +1,9 @@
 <script lang='ts'>
   import type { Snippet } from 'svelte'
   import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
-  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
+  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, Reaction, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { ImageInfo } from '../crypto/image.ts'
+  import type { MessageBinding } from '../crypto/message.ts'
   import type { Prepared } from '../lib/entry.ts'
   import type { Picture, SealedImage } from '../lib/images.ts'
   import type { ChatConnection, ConnectionState } from '../lib/socket.ts'
@@ -16,7 +17,6 @@
   import { openImageInfo } from '../crypto/image.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { sealPreview } from '../crypto/preview.ts'
-  import { openIcon } from '../crypto/profile.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
   import { ApiError, errorCode } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
@@ -26,11 +26,11 @@
   import { loadMasterKey } from '../lib/keystore.ts'
   import { linkify } from '../lib/linkify.ts'
   import { deleteMessages } from '../lib/messages.ts'
-  import { openName } from '../lib/names.ts'
+  import { namesShown, openNames } from '../lib/names.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { showUnread } from '../lib/notifications.ts'
   import { watchPresence } from '../lib/presence.ts'
-  import { fetchIcon, iconUrl } from '../lib/profile.ts'
+  import { fetchIcon, iconUrl, openPortrait } from '../lib/profile.ts'
   import { isOutdated, refresh } from '../lib/refresh.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
@@ -82,6 +82,13 @@
 
   type Outgoing = OutgoingText | OutgoingImage
 
+  interface Content {
+    body: string
+    text?: string
+    image?: ImageInfo
+    at?: number
+  }
+
   interface RowImage {
     picture: Picture | undefined
     ratio: number
@@ -104,6 +111,7 @@
       text: string | undefined
       image: RowImage | undefined
       time: string
+      written: string | undefined
       state: 'sent' | 'sending' | 'failed'
       problem: Problem | undefined
       deleted: 'sender' | 'admin' | null
@@ -136,6 +144,7 @@
 
   const SYSTEM_TEXT: Record<Exclude<SystemKind, DeletionNotice>, (input: { name: string }) => string> = {
     joined: m.chat_system_joined,
+    returned: m.chat_system_returned,
     left: m.chat_system_left,
     suspended: m.chat_system_suspended,
     admin_added: m.chat_system_admin_added,
@@ -155,6 +164,7 @@
   const INPUT_MAX_HEIGHT = 160
   const QUIET_MOMENT = 15_000
   const COUNTER_FROM = MESSAGE_TEXT_MAX_LENGTH - 200
+  const DELIVERY_TOLERANCE = 10 * 60 * 1000
 
   const timeFormat = new Intl.DateTimeFormat(getLocale(), { hour: 'numeric', minute: '2-digit' })
   const dayFormat = new Intl.DateTimeFormat(getLocale(), {
@@ -163,11 +173,11 @@
     day: 'numeric',
     weekday: 'short',
   })
+  const momentFormat = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
   const numberFormat = new Intl.NumberFormat(getLocale())
 
   const pageTitle = document.title
-  const texts = new SvelteMap<string, { rev: number, text: string | undefined }>()
-  const infos = new SvelteMap<string, ImageInfo | undefined>()
+  const contents = new SvelteMap<string, Content>()
   const names = new SvelteMap<string, string>()
   const icons = new SvelteMap<string, { version: number, url: string }>()
   let loadingIcons = Promise.resolve()
@@ -205,10 +215,18 @@
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
   const alone = $derived(members.filter(member => member.status === 'active').length === 1)
 
+  function contentKey({ sender, id }: { sender: string | null, id: string }): string {
+    return `${sender}.${id}`
+  }
+
+  function reactionKey({ id }: ChatMessage, { userId, body }: Reaction): string {
+    return `${userId}.${id}.${body}`
+  }
+
   function grouped(message: ChatMessage): ReactionGroup[] {
     const groups: ReactionGroup[] = []
     for (const reaction of message.reactions) {
-      const emoji = emojis.get(reaction.body)
+      const emoji = emojis.get(reactionKey(message, reaction))
       if (!emoji)
         continue
       let group = groups.find(item => item.emoji === emoji)
@@ -256,6 +274,7 @@
       at: number
       text?: string
       image?: RowImage
+      written?: number
       problem?: Problem
       state: 'sent' | 'sending' | 'failed'
       deleted?: 'sender' | 'admin' | null
@@ -308,6 +327,11 @@
         text: entry.text,
         image: entry.image,
         time: timeFormat.format(date),
+        written: entry.written !== undefined && Math.abs(entry.at - entry.written) > DELIVERY_TOLERANCE
+          ? m.chat_written({
+            date: momentFormat.format(entry.written),
+          })
+          : undefined,
         state: entry.state,
         problem: entry.problem,
         deleted: entry.deleted ?? null,
@@ -320,15 +344,16 @@
     }
 
     for (const message of timeline.messages) {
-      const info = infos.get(message.id)
+      const content = contents.get(contentKey(message))
       add({
         id: message.id,
         seq: message.seq,
         sender: message.sender,
         at: message.sentAt,
-        text: texts.get(message.id)?.text,
-        image: info && message.sender !== null
-          ? rowImage(message.id, message.sender, message.sentAt, info)
+        written: content?.at,
+        text: content?.text,
+        image: content?.image && message.sender !== null
+          ? rowImage(message.id, message.sender, message.sentAt, content.image)
           : undefined,
         state: 'sent',
         deleted: message.deleted,
@@ -358,70 +383,78 @@
     return result
   })
 
+  async function revealReactions(roomKey: CryptoKey, message: ChatMessage) {
+    await Promise.all(message.reactions.map(async (reaction) => {
+      const known = reactionKey(message, reaction)
+      if (emojis.has(known))
+        return
+      let emoji: string | undefined
+      try {
+        emoji = await openReaction(roomKey, { roomId, userId: reaction.userId, messageId: message.id }, reaction.body)
+      }
+      catch {}
+      emojis.set(known, emoji)
+    }))
+  }
+
+  async function openedContent(roomKey: CryptoKey, kind: MessageKind, binding: MessageBinding, body: string): Promise<Content> {
+    try {
+      return kind === 'image'
+        ? {
+          body,
+          ...await openImageInfo(roomKey, binding, body),
+        }
+        : {
+          body,
+          ...await openMessage(roomKey, binding, body),
+        }
+    }
+    catch {
+      return { body }
+    }
+  }
+
   async function reveal(messages: ChatMessage[]) {
     const roomKey = key
     if (!roomKey)
       return
     await Promise.all(messages.map(async (message) => {
-      if (!isContent(message.kind))
+      const { id, sender, kind, body } = message
+      if (!isContent(kind) || sender === null)
         return
-      await Promise.all(message.reactions.map(async (reaction) => {
-        if (emojis.has(reaction.body))
-          return
-        let emoji: string | undefined
-        try {
-          emoji = await openReaction(roomKey, { roomId, userId: reaction.userId, messageId: message.id }, reaction.body)
-        }
-        catch {}
-        emojis.set(reaction.body, emoji)
-      }))
-      if (message.kind === 'image') {
-        await revealImage(roomKey, message)
-        return
+      await revealReactions(roomKey, message)
+      const known = contentKey(message)
+      if (body === null) {
+        contents.delete(known)
+        if (kind === 'image')
+          dropImage(id, sender)
       }
-      if (texts.has(message.id) && message.body !== null)
-        return
-      let text: string | undefined
-      if (message.body !== null && message.sender !== null) {
-        try {
-          text = (await openMessage(roomKey, { roomId, sender: message.sender, id: message.id }, message.body)).text
-        }
-        catch {}
+      else if (contents.get(known)?.body !== body) {
+        contents.set(known, await openedContent(roomKey, kind, { roomId, sender, id }, body))
       }
-      texts.set(message.id, { rev: message.rev, text })
     }))
   }
 
-  async function revealImage(roomKey: CryptoKey, { id, sender, body }: ChatMessage) {
-    if (body === null || sender === null) {
-      infos.delete(id)
-      thumbnails.forget(id)
-      if (viewed?.picture.id === id)
-        viewed = undefined
-      onImageRemoved(id)
-      return
-    }
-    if (infos.has(id))
-      return
-    let info: ImageInfo | undefined
-    try {
-      info = await openImageInfo(roomKey, { roomId, sender, id }, body)
-    }
-    catch {}
-    infos.set(id, info)
+  function dropImage(id: string, sender: string) {
+    thumbnails.forget({ id, sender })
+    if (viewed?.picture.id === id)
+      viewed = undefined
+    onImageRemoved(id)
   }
 
   async function revealNames(current: ChatMember[]) {
     const roomKey = key
     if (!roomKey)
       return
-    await Promise.all(current.map(async (member) => {
-      const shown = await openName(roomKey, roomId, member)
-      if (shown === undefined)
-        names.delete(member.userId)
+    const shown = namesShown(new Map(await Promise.all(current.map(async member =>
+      [member.userId, await openNames(roomKey, roomId, member)] as const))))
+    for (const { userId } of current) {
+      const name = shown.get(userId)
+      if (name === undefined)
+        names.delete(userId)
       else
-        names.set(member.userId, shown)
-    }))
+        names.set(userId, name)
+    }
   }
 
   function dropIcon(userId: string) {
@@ -445,7 +478,7 @@
           continue
         try {
           const reply = await fetchIcon(userId)
-          const image = await openIcon(roomKey, { roomId, userId }, reply.icon)
+          const image = await openPortrait(roomKey, { roomId, userId }, reply.icon)
           dropIcon(userId)
           icons.set(userId, {
             version: reply.version,
@@ -490,6 +523,10 @@
 
   async function handle(frame: ServerFrame) {
     if (frame.t === 'hello') {
+      if (frame.userId !== session.userId) {
+        onEnded('moved')
+        return
+      }
       outdated = isOutdated(frame.build)
       await Promise.all([
         reveal(frame.messages),
@@ -620,11 +657,12 @@
   async function post(roomKey: CryptoKey, text: string) {
     const id = randomToken(16)
     const binding = { roomId, sender: session.userId, id }
+    const at = Date.now()
     const item: OutgoingText = {
       kind: 'text',
       id,
-      at: Date.now(),
-      body: await sealMessage(roomKey, binding, { text }),
+      at,
+      body: await sealMessage(roomKey, binding, { text, at }),
       preview: await sealPreview(roomKey, binding, text),
       text,
     }
@@ -657,13 +695,13 @@
 
   async function prepareUpload(roomKey: CryptoKey, item: OutgoingImage): Promise<SealedImage> {
     const prepared = await prepareImage(item.file)
-    thumbnails.put(item.id, prepared.thumbnail)
+    thumbnails.put({ id: item.id, sender: session.userId }, prepared.thumbnail)
     change(item.id, { info: prepared.info })
     void tick().then(() => {
       if (atBottom)
         toBottom()
     })
-    const sealed = await sealPrepared(roomKey, { roomId, sender: session.userId, id: item.id }, prepared)
+    const sealed = await sealPrepared(roomKey, { roomId, sender: session.userId, id: item.id }, prepared, item.at)
     change(item.id, { sealed })
     return sealed
   }
@@ -810,7 +848,7 @@
   }
 
   function discard(id: string) {
-    thumbnails.forget(id)
+    thumbnails.forget({ id, sender: session.userId })
     outgoing = outgoing.filter(item => item.id !== id)
   }
 
@@ -855,12 +893,17 @@
     }
     const rounds = setInterval(moveOn, QUIET_MOMENT)
 
-    void loadMasterKey().then((stored) => {
-      if (closed || !stored)
+    void loadMasterKey(roomId, session.userId).then((stored) => {
+      if (closed)
         return
-      key = stored.key
+      if (!stored) {
+        onEnded('moved')
+        return
+      }
+      key = stored
       connection = openConnection({
         roomId,
+        member: session.userId,
         rev: () => timeline?.rev ?? 0,
         onFrame: (frame) => {
           queue = queue.then(() => handle(frame)).catch((error: unknown) => console.error(error))
@@ -1007,6 +1050,9 @@
                     >⋯</button>
                   {/if}
                 </div>
+                {#if row.written}
+                  <p class='meta' data-testid='message-written'>{row.written}</p>
+                {/if}
                 {#if row.reactions.length > 0}
                   <div class='reactions'>
                     {#each row.reactions as item (item.emoji)}
@@ -1111,6 +1157,8 @@
       <textarea
         rows='1'
         autocomplete='off'
+        spellcheck='false'
+        writingsuggestions='false'
         enterkeyhint='enter'
         placeholder={m.chat_placeholder()}
         aria-label={m.chat_placeholder()}
@@ -1349,6 +1397,8 @@
   .bubble a {
     color: inherit;
     text-decoration: underline;
+    direction: ltr;
+    unicode-bidi: isolate;
   }
 
   .bubble.unreadable {

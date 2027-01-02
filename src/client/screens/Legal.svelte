@@ -13,7 +13,7 @@
       href: links.privacy,
       text: m.legal_privacy(),
     },
-  ].filter(link => link.href !== null))
+  ].filter(link => link.href?.startsWith('https://')))
 </script>
 
 {#if shown.length > 0}

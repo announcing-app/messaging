@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { picture } from './support/pictures.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -126,6 +126,24 @@ test.describe('profile', () => {
 
     expect(sent.some(entry => entry.includes('/api/room/profile'))).toBe(true)
     expect(sent.filter(entry => /Yamada|Hanako/.test(entry))).toEqual([])
+  })
+
+  test('a member who takes the name of another is shown with their own as well', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Two owners', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    await backToChat(admin.page)
+    const member = await device()
+    await join(member, link, PASSPHRASE)
+    await sendMessage(member.page, 'I am the owner')
+    await openSettings(member.page)
+    await member.page.getByTestId('display-name').fill('owner')
+    await member.page.getByTestId('save-display-name').click()
+    await expect(member.page.getByTestId('profile-saved')).toBeVisible()
+    await expect(admin.page.getByTestId('message-sender')).toHaveText('owner (Hana)')
+    await openAdmin(admin.page)
+    await expect(admin.page.getByTestId('member').nth(1)).toContainText('Hana')
+    await expect(admin.page.getByTestId('member').nth(1).getByTestId('shown-as')).toHaveText('Shown as owner')
   })
 
   test('the owner replaces the name given at the start with a display name', async ({ device }) => {

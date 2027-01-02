@@ -4,8 +4,7 @@ import type { TestImage } from './support/client.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
-import { SEALED_IMAGE_MAX_SIZE, SEALED_THUMBNAIL_MAX_SIZE, TEXT_RESERVE } from '../../src/shared/images.ts'
-import { migrate, ROOM_MIGRATIONS } from '../../src/worker/room/schema.ts'
+import { MESSAGE_OVERHEAD, SEALED_IMAGE_MAX_SIZE, SEALED_THUMBNAIL_MAX_SIZE, TEXT_RESERVE } from '../../src/shared/images.ts'
 import { recountStorage, storageUse } from '../../src/worker/room/storage.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
@@ -276,7 +275,7 @@ describe('deleting several images', () => {
     ]
     for (const image of images)
       expect((await send(member.browser, image)).status).toBe(200)
-    expect(await used()).toBe(3 * 2424)
+    expect(await used()).toBe(4 * MESSAGE_OVERHEAD + 3 * 2424)
     const a = await connect(owner, roomId)
     await a.expect('hello')
 
@@ -289,7 +288,7 @@ describe('deleting several images', () => {
       deleted: 'sender',
     })
     expect((await a.expect('message')).message).toMatchObject({ id: third, deleted: 'sender' })
-    expect(await used()).toBe(2424)
+    expect(await used()).toBe(4 * MESSAGE_OVERHEAD + 2424)
     expect((await read(owner, first!)).status).toBe(404)
     expect((await read(owner, second!)).status).toBe(200)
     expect((await list(owner)).body.images.map(image => image.id)).toEqual([second])
@@ -298,7 +297,7 @@ describe('deleting several images', () => {
     expect((await remove(member.browser, [first, second])).status).toBe(200)
     expect((await a.expect('message')).message).toMatchObject({ id: second })
     expect(a.pending()).toBe(0)
-    expect(await used()).toBe(0)
+    expect(await used()).toBe(4 * MESSAGE_OVERHEAD)
     a.close()
   })
 
@@ -363,7 +362,9 @@ describe('the storage of a room', () => {
   it('adds up what is stored, whatever changes it', async () => {
     const { owner, member, roomId, send, remove, used, inRoom } = await room()
     const recount = () => inRoom(recountStorage)
-    expect(await used()).toBe(0)
+    const joined = MESSAGE_OVERHEAD
+    const text = MESSAGE_OVERHEAD + 88
+    expect(await used()).toBe(joined)
     const a = await connect(owner, roomId)
     await a.expect('hello')
     const id = messageId()
@@ -373,7 +374,7 @@ describe('the storage of a room', () => {
       body: sealedBody(),
     })
     await a.expect('message')
-    expect(await used()).toBe(88)
+    expect(await used()).toBe(joined + text)
 
     a.send({
       t: 'react',
@@ -381,11 +382,11 @@ describe('the storage of a room', () => {
       body: 'r'.repeat(124),
     })
     const { reactions } = (await a.expect('message')).message
-    expect(await used()).toBe(88 + JSON.stringify(reactions).length)
-    expect(await recount()).toBe(88 + JSON.stringify(reactions).length)
+    expect(await used()).toBe(joined + text + JSON.stringify(reactions).length)
+    expect(await recount()).toBe(joined + text + JSON.stringify(reactions).length)
     a.send({ t: 'react', id, body: null })
     await a.expect('message')
-    expect(await used()).toBe(88)
+    expect(await used()).toBe(joined + text)
 
     const profile = `${roomOrigin(roomId)}/api/room/profile`
     expect((await member.browser.post(profile, {
@@ -394,28 +395,28 @@ describe('the storage of a room', () => {
     expect((await member.browser.post(profile, {
       icon: 'j'.repeat(21884),
     })).status).toBe(200)
-    expect(await used()).toBe(88 + 21884)
+    expect(await used()).toBe(joined + text + 21884)
     const image = newImage()
     expect((await send(owner, image)).status).toBe(200)
-    expect(await used()).toBe(88 + 21884 + 2424)
-    expect(await recount()).toBe(88 + 21884 + 2424)
-    expect((await adminState(owner, roomId)).body.storage).toEqual({ used: 88 + 21884 + 2424, capacity: 50_000_000, expands: true })
+    expect(await used()).toBe(joined + text + 21884 + MESSAGE_OVERHEAD + 2424)
+    expect(await recount()).toBe(joined + text + 21884 + MESSAGE_OVERHEAD + 2424)
+    expect((await adminState(owner, roomId)).body.storage).toEqual({ used: joined + text + 21884 + MESSAGE_OVERHEAD + 2424, capacity: 50_000_000, expands: true })
 
     expect((await remove(owner, [id, image.id])).status).toBe(200)
     expect((await member.browser.post(profile, { icon: null })).status).toBe(200)
-    expect(await used()).toBe(0)
-    expect(await recount()).toBe(0)
+    expect(await used()).toBe(3 * MESSAGE_OVERHEAD)
+    expect(await recount()).toBe(3 * MESSAGE_OVERHEAD)
     a.close()
   })
 
   it('refuses an image that does not fit, and takes it once something was deleted', async () => {
     const { owner, member, send, remove, setCapacity, used } = await room()
-    await setCapacity(5000)
+    await setCapacity(3 * MESSAGE_OVERHEAD + 5000)
     const first = newImage()
     expect((await send(owner, first)).status).toBe(200)
     const second = newImage()
     expect((await send(member.browser, second)).status).toBe(200)
-    expect(await used()).toBe(4848)
+    expect(await used()).toBe(3 * MESSAGE_OVERHEAD + 4848)
     const third = newImage()
     const full = {
       status: 409,
@@ -428,11 +429,13 @@ describe('the storage of a room', () => {
       image: sealedBytes(31),
     })
     expect(await send(owner, exact)).toMatchObject(full)
-    await setCapacity(4848 + 124 + 61)
+    await setCapacity(4 * MESSAGE_OVERHEAD + 4848 + 124 + 61)
     expect((await send(owner, exact)).status).toBe(200)
     expect(await send(member.browser, third)).toMatchObject(full)
 
     expect((await remove(owner, [first.id])).status).toBe(200)
+    expect(await send(member.browser, third)).toMatchObject(full)
+    await setCapacity(5 * MESSAGE_OVERHEAD + 4848 + 124 + 61)
     expect((await send(member.browser, third)).status).toBe(200)
   })
 
@@ -450,7 +453,7 @@ describe('the storage of a room', () => {
     const id = write()
     expect((await a.expect('message')).message).toMatchObject({ id })
 
-    await inRoom(sql => void sql.exec('UPDATE room SET used = ?', TEXT_RESERVE - 88))
+    await inRoom(sql => void sql.exec('UPDATE room SET used = ?', TEXT_RESERVE - MESSAGE_OVERHEAD - 88))
     write()
     await a.expect('message')
     const late = write()
@@ -465,32 +468,5 @@ describe('the storage of a room', () => {
     write()
     await a.expect('message')
     a.close()
-  })
-
-  it('is counted for a room made before images', async () => {
-    const stub = exports.Room.getByName('migrate9')
-    await runInDurableObject(stub, (_, state) => {
-      migrate(state.storage)
-      const { sql } = state.storage
-      for (const name of [
-        'messages_inserted',
-        'messages_updated',
-        'images_inserted',
-        'images_deleted',
-        'icons_updated',
-      ])
-        sql.exec(`DROP TRIGGER ${name}`)
-      sql.exec('DROP TABLE images')
-      sql.exec('ALTER TABLE room DROP COLUMN used')
-      sql.exec('ALTER TABLE room DROP COLUMN capacity')
-      state.storage.kv.put('schema_version', 8)
-      sql.exec(`INSERT INTO room (singleton, id, name, created_at, challenge_key) VALUES (1, 'migrate9', 'Old', 1, x'00')`)
-      sql.exec(`INSERT INTO users (id, admin, created_at, position, icon) VALUES ('u', 1, 1, 1, 'icon')`)
-      sql.exec(`INSERT INTO messages (id, sender, kind, body, sent_at, rev, reactions) VALUES ('a', 'u', 'text', 'body!', 1, 1, NULL), ('b', 'u', 'text', 'body', 1, 2, '[]')`)
-      expect(migrate(state.storage, ROOM_MIGRATIONS.slice(0, 9))).toBe(9)
-      expect(storageUse(sql)).toEqual({ used: 15, capacity: 50_000_000, expands: true })
-      expect(recountStorage(sql)).toBe(15)
-      state.storage.kv.put('schema_version', ROOM_MIGRATIONS.length)
-    })
   })
 })

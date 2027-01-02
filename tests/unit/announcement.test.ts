@@ -19,6 +19,11 @@ const roomId = 'k7m2p9xq'
 const userId = 'AAECAwQFBgcICQoLDA0ODw'
 const id = 'EBESExQVFhcYGRobHB0eHw'
 
+async function sealedPreview(text: string): Promise<string> {
+  const key = await importMasterKey(Uint8Array.from({ length: 32 }, (_, i) => i))
+  return await sealPreview(key, { roomId, sender: userId, id }, text)
+}
+
 async function announced(change: Partial<ContentPush> = {}, names: { name?: string, displayName?: string } = { name: 'Hana' }) {
   const key = await importMasterKey(Uint8Array.from({ length: 32 }, (_, i) => i))
   return await announcementOf(key, {
@@ -30,7 +35,7 @@ async function announced(change: Partial<ContentPush> = {}, names: { name?: stri
     sender: {
       userId,
       name: names.name === undefined
-        ? null
+        ? 'x'.repeat(254)
         : await sealText(key, { purpose: 'username', roomId, id: userId }, names.name),
       displayName: names.displayName === undefined
         ? null
@@ -44,7 +49,8 @@ async function announced(change: Partial<ContentPush> = {}, names: { name?: stri
 describe('what a notification says', () => {
   it('names the sender the way the conversation does', async () => {
     expect(await announced()).toBe('Hana: Dinner at 7')
-    expect(await announced({}, { name: 'Hana', displayName: 'Hanako' })).toBe('Hanako: Dinner at 7')
+    expect(await announced({}, { name: 'Hana', displayName: 'Hana' })).toBe('Hana: Dinner at 7')
+    expect(await announced({}, { name: 'Hana', displayName: 'Flower' })).toBe('Flower (Hana): Dinner at 7')
     expect(await announced({}, {})).toBe('A member: Dinner at 7')
   })
 
@@ -62,7 +68,7 @@ describe('what a notification says', () => {
 
   it('counts what else is unread', async () => {
     expect(await announced({ unread: 3 })).toBe('Hana: Dinner at 7\n3 unread')
-    expect(await announced({ kind: 'image', preview: null, unread: 2 })).toBe('Hana sent an image.\n2 unread')
+    expect(await announced({ kind: 'image', preview: await sealedPreview(''), unread: 2 })).toBe('Hana sent an image.\n2 unread')
   })
 
   it('has nothing to say about what it cannot read or does not know', async () => {
@@ -72,5 +78,8 @@ describe('what a notification says', () => {
     })).rejects.toThrow()
     await expect(announced({ id: 'FBESExQVFhcYGRobHB0eHw' })).rejects.toThrow()
     await expect(announced({ kind: 'sticker' as 'text' })).rejects.toThrow(TypeError)
+    await expect(announced({ kind: 'image' })).rejects.toThrow(TypeError)
+    await expect(announced({ kind: 'image', preview: null })).rejects.toThrow(TypeError)
+    await expect(announced({ preview: await sealedPreview('') })).rejects.toThrow(TypeError)
   })
 })

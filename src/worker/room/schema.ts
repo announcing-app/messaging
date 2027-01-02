@@ -6,18 +6,37 @@ const initial: Migration = (sql) => {
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       id TEXT NOT NULL,
       name TEXT NOT NULL,
+      alias TEXT,
       created_at INTEGER NOT NULL,
+      closed_at INTEGER,
       challenge_key BLOB NOT NULL,
       setup_token_hash TEXT,
       setup_user_id TEXT,
-      setup_expires_at INTEGER
+      setup_expires_at INTEGER,
+      passphrase TEXT,
+      joining_paused INTEGER NOT NULL DEFAULT 0 CHECK (joining_paused IN (0, 1)),
+      rev INTEGER NOT NULL DEFAULT 0,
+      used INTEGER NOT NULL DEFAULT 0,
+      capacity INTEGER NOT NULL DEFAULT 50000000,
+      capacity_fixed INTEGER NOT NULL DEFAULT 0 CHECK (capacity_fixed IN (0, 1)),
+      push_public_key TEXT,
+      push_private_key BLOB
     ) STRICT
   `)
   sql.exec(`
     CREATE TABLE users (
       id TEXT PRIMARY KEY,
+      position INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN ('invited', 'active', 'suspended')),
       admin INTEGER NOT NULL CHECK (admin IN (0, 1)),
-      created_at INTEGER NOT NULL
+      name TEXT NOT NULL,
+      display_name TEXT,
+      icon TEXT,
+      icon_version INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      joined_at INTEGER,
+      wrote_at INTEGER,
+      read_seq INTEGER NOT NULL DEFAULT 0
     ) STRICT, WITHOUT ROWID
   `)
   sql.exec(`
@@ -38,7 +57,7 @@ const initial: Migration = (sql) => {
   sql.exec('CREATE INDEX passkeys_user ON passkeys (user_id)')
   sql.exec(`
     CREATE TABLE passes (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
       token_hash TEXT NOT NULL UNIQUE,
       user_id TEXT NOT NULL REFERENCES users (id),
       device TEXT NOT NULL,
@@ -53,17 +72,11 @@ const initial: Migration = (sql) => {
       expires_at INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID
   `)
-}
-
-const members: Migration = (sql) => {
-  sql.exec(`ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('invited', 'active', 'suspended'))`)
-  sql.exec('ALTER TABLE users ADD COLUMN name TEXT')
-  sql.exec('ALTER TABLE users ADD COLUMN position INTEGER NOT NULL DEFAULT 0')
-  sql.exec('ALTER TABLE room ADD COLUMN passphrase TEXT')
   sql.exec(`
     CREATE TABLE invites (
       user_id TEXT PRIMARY KEY REFERENCES users (id),
       id TEXT NOT NULL UNIQUE,
+      issued_by TEXT NOT NULL REFERENCES users (id),
       verifier_hash TEXT NOT NULL,
       wrapped_key TEXT NOT NULL,
       key_version INTEGER NOT NULL,
@@ -72,22 +85,15 @@ const members: Migration = (sql) => {
       expires_at INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID
   `)
-}
-
-const joining: Migration = (sql) => {
-  sql.exec('ALTER TABLE room ADD COLUMN joining_paused INTEGER NOT NULL DEFAULT 0 CHECK (joining_paused IN (0, 1))')
-}
-
-const messages: Migration = (sql) => {
-  sql.exec('ALTER TABLE room ADD COLUMN rev INTEGER NOT NULL DEFAULT 0')
-  sql.exec('ALTER TABLE users ADD COLUMN read_seq INTEGER NOT NULL DEFAULT 0')
   sql.exec(`
     CREATE TABLE messages (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT NOT NULL UNIQUE,
-      sender TEXT REFERENCES users (id),
       kind TEXT NOT NULL,
+      sender TEXT REFERENCES users (id),
+      target TEXT REFERENCES users (id),
       body TEXT NOT NULL,
+      reactions TEXT,
       sent_at INTEGER NOT NULL,
       rev INTEGER NOT NULL,
       deleted_at INTEGER,
@@ -95,40 +101,6 @@ const messages: Migration = (sql) => {
     ) STRICT
   `)
   sql.exec('CREATE INDEX messages_rev ON messages (rev)')
-}
-
-const passIds: Migration = (sql) => {
-  sql.exec(`
-    CREATE TABLE passes_next (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      token_hash TEXT NOT NULL UNIQUE,
-      user_id TEXT NOT NULL REFERENCES users (id),
-      device TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      last_used_at INTEGER NOT NULL
-    ) STRICT
-  `)
-  sql.exec('INSERT INTO passes_next SELECT id, token_hash, user_id, device, created_at, last_used_at FROM passes')
-  sql.exec('DROP TABLE passes')
-  sql.exec('ALTER TABLE passes_next RENAME TO passes')
-  sql.exec('CREATE INDEX passes_user ON passes (user_id, last_used_at)')
-}
-
-const systemMessages: Migration = (sql) => {
-  sql.exec('ALTER TABLE messages ADD COLUMN target TEXT REFERENCES users (id)')
-}
-
-const reactions: Migration = (sql) => {
-  sql.exec('ALTER TABLE messages ADD COLUMN reactions TEXT')
-}
-
-const profiles: Migration = (sql) => {
-  sql.exec('ALTER TABLE users ADD COLUMN display_name TEXT')
-  sql.exec('ALTER TABLE users ADD COLUMN icon TEXT')
-  sql.exec('ALTER TABLE users ADD COLUMN icon_version INTEGER NOT NULL DEFAULT 0')
-}
-
-const images: Migration = (sql) => {
   sql.exec(`
     CREATE TABLE images (
       seq INTEGER PRIMARY KEY REFERENCES messages (seq),
@@ -136,16 +108,36 @@ const images: Migration = (sql) => {
       image BLOB NOT NULL
     ) STRICT
   `)
-  sql.exec('ALTER TABLE room ADD COLUMN used INTEGER NOT NULL DEFAULT 0')
-  sql.exec('ALTER TABLE room ADD COLUMN capacity INTEGER NOT NULL DEFAULT 50000000')
   sql.exec(`
-    UPDATE room SET used =
-      (SELECT COALESCE(SUM(length(body) + COALESCE(length(reactions), 0)), 0) FROM messages)
-      + (SELECT COALESCE(SUM(length(icon)), 0) FROM users)
+    CREATE TABLE previews (
+      seq INTEGER PRIMARY KEY REFERENCES messages (seq),
+      body TEXT NOT NULL
+    ) STRICT
+  `)
+  sql.exec(`
+    CREATE TABLE push_subscriptions (
+      pass_id INTEGER PRIMARY KEY REFERENCES passes (id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      fallback TEXT NOT NULL,
+      notified_seq INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      retry_at INTEGER,
+      gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1))
+    ) STRICT
+  `)
+  sql.exec(`
+    CREATE TABLE push_tokens (
+      audience TEXT PRIMARY KEY,
+      header TEXT NOT NULL,
+      issued_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
   `)
   sql.exec(`
     CREATE TRIGGER messages_inserted AFTER INSERT ON messages BEGIN
-      UPDATE room SET used = used + length(NEW.body) + COALESCE(length(NEW.reactions), 0);
+      UPDATE room SET used = used + 200 + length(NEW.body) + COALESCE(length(NEW.reactions), 0);
     END
   `)
   sql.exec(`
@@ -172,63 +164,7 @@ const images: Migration = (sql) => {
   `)
 }
 
-const notifications: Migration = (sql) => {
-  sql.exec('ALTER TABLE room ADD COLUMN push_public_key TEXT')
-  sql.exec('ALTER TABLE room ADD COLUMN push_private_key BLOB')
-  sql.exec(`
-    CREATE TABLE push_subscriptions (
-      pass_id INTEGER PRIMARY KEY REFERENCES passes (id) ON DELETE CASCADE,
-      endpoint TEXT NOT NULL UNIQUE,
-      p256dh TEXT NOT NULL,
-      auth TEXT NOT NULL,
-      origin TEXT NOT NULL,
-      fallback TEXT NOT NULL,
-      notified_seq INTEGER NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      retry_at INTEGER,
-      gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1))
-    ) STRICT
-  `)
-  sql.exec(`
-    CREATE TABLE push_tokens (
-      audience TEXT PRIMARY KEY,
-      header TEXT NOT NULL,
-      issued_at INTEGER NOT NULL
-    ) STRICT, WITHOUT ROWID
-  `)
-  sql.exec(`
-    CREATE TABLE previews (
-      seq INTEGER PRIMARY KEY REFERENCES messages (seq),
-      body TEXT NOT NULL
-    ) STRICT
-  `)
-}
-
-const lifetime: Migration = (sql) => {
-  sql.exec('ALTER TABLE users ADD COLUMN wrote_at INTEGER')
-  sql.exec('UPDATE users SET wrote_at = (SELECT MIN(sent_at) FROM messages WHERE sender = users.id)')
-  sql.exec('ALTER TABLE room ADD COLUMN capacity_fixed INTEGER NOT NULL DEFAULT 0 CHECK (capacity_fixed IN (0, 1))')
-  sql.exec('ALTER TABLE room ADD COLUMN closed_at INTEGER')
-}
-
-const alias: Migration = (sql) => {
-  sql.exec('ALTER TABLE room ADD COLUMN alias TEXT')
-}
-
-export const ROOM_MIGRATIONS: readonly Migration[] = [
-  initial,
-  members,
-  joining,
-  messages,
-  passIds,
-  systemMessages,
-  reactions,
-  profiles,
-  images,
-  notifications,
-  lifetime,
-  alias,
-]
+export const ROOM_MIGRATIONS: readonly Migration[] = [initial]
 
 export function schemaVersion(storage: DurableObjectStorage): number {
   return storage.kv.get<number>('schema_version') ?? 0

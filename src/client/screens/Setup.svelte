@@ -5,17 +5,18 @@
   import { onMount } from 'svelte'
   import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName } from '../../shared/api.ts'
   import { NOTICE_PERIOD, QUIET_PERIOD } from '../../shared/lifetime.ts'
-  import { ApiError } from '../lib/api.ts'
+  import { ApiError, wasRefused } from '../lib/api.ts'
   import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
   import Notice from './Notice.svelte'
 
-  const { roomId, setupToken, onDone }: {
+  const { roomId, setupToken, onDone, onUnsure }: {
     roomId: string
     setupToken: string
     onDone: (session: RoomSession) => void
+    onUnsure: () => void
   } = $props()
 
   type Phase = 'loading' | 'ready' | 'working' | 'confirm' | 'unavailable'
@@ -71,7 +72,10 @@
       }))
     }
     catch (error) {
-      failed(error)
+      if (wasRefused(error))
+        failed(error)
+      else
+        onUnsure()
     }
   }
 
@@ -161,7 +165,7 @@
       <form onsubmit={start}>
         <label>
           <span>{m.setup_name_label()}</span>
-          <input type='text' bind:value={name} data-testid='own-name' autocomplete='name' enterkeyhint='done' required />
+          <input spellcheck='false' writingsuggestions='false' type='text' bind:value={name} data-testid='own-name' autocomplete='name' enterkeyhint='done' required />
         </label>
         <p class='note'>{m.setup_name_note()}</p>
         <p>{m.setup_body()}</p>

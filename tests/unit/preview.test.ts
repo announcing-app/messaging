@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { importMasterKey } from '../../src/client/crypto/master.ts'
 import { openMessage, sealMessage } from '../../src/client/crypto/message.ts'
 import { openPreview, previewOf, sealPreview } from '../../src/client/crypto/preview.ts'
+import { sealText } from '../../src/client/crypto/sealed.ts'
 import { SEALED_PREVIEW_PATTERN } from '../../src/shared/push.ts'
 
 const raw = Uint8Array.from({ length: 32 }, (_, i) => 255 - i)
@@ -38,6 +39,19 @@ describe('the preview of a message', () => {
     }
   })
 
+  it('is refused when it is longer than a preview, or more than one line', async () => {
+    const key = await master()
+    const context = { purpose: 'preview', roomId: binding.roomId, id: `${binding.sender}.${binding.id}` } as const
+    for (const text of [
+      'a'.repeat(101),
+      'one\ntwo',
+      'one\u2028two',
+      'bell\u0007',
+    ])
+      await expect(openPreview(key, binding, await sealText(key, context, text)), JSON.stringify(text)).rejects.toThrow(/Malformed/)
+    expect(await openPreview(key, binding, await sealText(key, context, ''))).toBe('')
+  })
+
   it('does not open when anything differs, or in place of the message', async () => {
     const key = await master()
     const sealed = await sealPreview(key, binding, 'hello')
@@ -46,7 +60,7 @@ describe('the preview of a message', () => {
     await expect(openPreview(key, { ...binding, id: 'FBESExQVFhcYGRobHB0eHw' }, sealed)).rejects.toThrow()
     await expect(openPreview(await master(Uint8Array.from(raw, byte => byte ^ 1)), binding, sealed)).rejects.toThrow()
     await expect(openMessage(key, binding, sealed)).rejects.toThrow()
-    await expect(openPreview(key, binding, await sealMessage(key, binding, { text: 'hello' }))).rejects.toThrow()
+    await expect(openPreview(key, binding, await sealMessage(key, binding, { text: 'hello', at: 1 }))).rejects.toThrow()
   })
 
   it('uses a key for this sender and message, in the documented layout', async () => {

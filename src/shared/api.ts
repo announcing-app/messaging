@@ -35,11 +35,11 @@ export interface LegalLinks {
 export type SiteResponse =
   | { kind: 'base', location: RoomLocation, creation: CreationTerms, legal: LegalLinks }
   | { kind: 'room', roomId: string, session: RoomSession | null, legal: LegalLinks }
-  | { kind: 'moved', origin: string }
+  | { kind: 'moved', label: string }
   | { kind: 'none' }
 
 export interface RoomAddressResponse {
-  origin: string
+  label: string
 }
 
 export interface WrappedKey {
@@ -184,7 +184,8 @@ export interface DeleteMessagesRequest {
 
 export interface AdminMember {
   userId: string
-  name: string | null
+  name: string
+  displayName: string | null
   admin: boolean
   status: MemberStatus
   invite: { expiresAt: number, failures: number } | null
@@ -273,7 +274,7 @@ export interface InviteFinishResponse {
 }
 
 export interface ProfileResponse {
-  name: string | null
+  name: string
   displayName: string | null
   icon: string | null
 }
@@ -295,6 +296,7 @@ export type ApiErrorCode =
   | 'too_large'
   | 'room_not_found'
   | 'moved'
+  | 'slow_down'
   | 'setup_unavailable'
   | 'challenge_expired'
   | 'verification_failed'

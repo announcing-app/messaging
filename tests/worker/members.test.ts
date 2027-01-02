@@ -300,7 +300,7 @@ describe('admins', () => {
     expect(back.body.session).toMatchObject({ admin: false })
   })
 
-  it('an admin who is invited again keeps the role but does not count as the other admin until they are back', async () => {
+  it('an admin who is invited again comes back as an ordinary member', async () => {
     const { owner, roomId, ownerId } = await room()
     const member = await addMember(owner, roomId)
     await admin(owner, roomId, 'members/role', { userId: member.userId, admin: true })
@@ -308,8 +308,42 @@ describe('admins', () => {
     expect((await admin(owner, roomId, 'members/role', { userId: ownerId, admin: false })).body).toEqual({ error: 'last_admin' })
 
     const back = await join(new Browser(), member.authenticator, roomId, again)
-    expect(back.body.session).toMatchObject({ admin: true })
-    expect((await admin(owner, roomId, 'members/role', { userId: ownerId, admin: false })).status).toBe(200)
+    expect(back.body.session).toMatchObject({ admin: false })
+    expect((await admin(owner, roomId, 'members/role', { userId: ownerId, admin: false })).body).toEqual({ error: 'last_admin' })
+  })
+
+  it('whoever stops being an admin takes their open invitations with them', async () => {
+    const { owner, roomId } = await room()
+    const ends: [string, (browser: Browser, userId: string) => Promise<unknown>][] = [
+      [
+        'suspended',
+        (_, userId) => admin(owner, roomId, 'members/suspend', { userId }),
+      ],
+      [
+        'left',
+        browser => browser.post(`${roomOrigin(roomId)}/api/room/leave`),
+      ],
+      [
+        'lost the role',
+        (_, userId) => admin(owner, roomId, 'members/role', { userId, admin: false }),
+      ],
+      [
+        'invited again',
+        (_, userId) => invite(owner, roomId, userId),
+      ],
+    ]
+    const kept = await invite(owner, roomId)
+    for (const [how, end] of ends) {
+      const other = await addMember(owner, roomId)
+      await admin(owner, roomId, 'members/role', { userId: other.userId, admin: true })
+      const fresh = await invite(other.browser, roomId)
+      const victim = await addMember(owner, roomId)
+      const again = await invite(other.browser, roomId, victim.userId)
+      await end(other.browser, other.userId)
+      for (const link of [fresh, again])
+        expect((await join(new Browser(), new SoftAuthenticator(), roomId, link)).body, how).toEqual({ error: 'invite_unavailable' })
+    }
+    expect((await join(new Browser(), new SoftAuthenticator(), roomId, kept)).status).toBe(200)
   })
 
   it('an admin cannot suspend themselves', async () => {

@@ -95,7 +95,7 @@
     try {
       const room = await findRoom(location.hostname)
       if (room.kind === 'found') {
-        location.assign(room.origin)
+        location.assign(roomUrl(room.label, location.hostname))
         return
       }
       openMessage = room.kind === 'deleted'
@@ -176,13 +176,13 @@
     <h2>{m.base_create_title()}</h2>
     <form onsubmit={create}>
       <label for='room-name'>{m.base_create_name()}</label>
-      <input
-        id='room-name'
-        type='text'
-        autocomplete='off'
-        enterkeyhint='done'
-        maxlength={ROOM_NAME_MAX_LENGTH}
-        bind:value={name}
+      <input spellcheck='false' writingsuggestions='false'
+             id='room-name'
+             type='text'
+             autocomplete='off'
+             enterkeyhint='done'
+             maxlength={ROOM_NAME_MAX_LENGTH}
+             bind:value={name}
       />
       <p class='note'>{m.base_create_note()}</p>
       <label for='room-location'>{m.base_create_location()}</label>
@@ -201,6 +201,7 @@
           autocapitalize='off'
           autocorrect='off'
           spellcheck='false'
+          writingsuggestions='false'
           data-testid='creation-code'
           bind:value={code}
         />

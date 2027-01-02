@@ -1,5 +1,5 @@
 import type { StorageUse } from '../../shared/images.ts'
-import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, TEXT_RESERVE } from '../../shared/images.ts'
+import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, MESSAGE_OVERHEAD, TEXT_RESERVE } from '../../shared/images.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -40,7 +40,7 @@ export function fitsText(sql: SqlStorage, size: number, now: number): boolean {
 export function recountStorage(sql: SqlStorage): number {
   return sql.exec<{ used: number }>(`
     UPDATE room SET used =
-      (SELECT COALESCE(SUM(length(body) + COALESCE(length(reactions), 0)), 0) FROM messages)
+      (SELECT COALESCE(SUM(${MESSAGE_OVERHEAD} + length(body) + COALESCE(length(reactions), 0)), 0) FROM messages)
       + (SELECT COALESCE(SUM(length(thumbnail) + length(image)), 0) FROM images)
       + (SELECT COALESCE(SUM(length(icon)), 0) FROM users)
     RETURNING used

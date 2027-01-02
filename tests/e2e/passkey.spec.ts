@@ -132,6 +132,20 @@ test.describe('creating a room', () => {
     })
   }
 
+  test('a lost answer leads to the entrance, where the new passkey works', async ({ device }) => {
+    const { page, authenticator } = await device()
+    await createRoom(page, 'Bad reception')
+    await page.route('**/api/room/setup/finish', async (route) => {
+      await route.fetch()
+      await route.abort()
+    })
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('enter')).toContainText('The connection was lost')
+    await page.getByTestId('enter-room').click()
+    await expect(page.getByTestId('home')).toBeVisible()
+    expect(authenticator.credentials()).toHaveLength(1)
+  })
+
   test('a refused passkey is removed from a store that can remove it', async ({ device }) => {
     const { page, authenticator } = await device({
       authenticator: { prf: 'none' },

@@ -30,7 +30,7 @@ export interface ContentPush extends PushSubject {
   preview: string | null
   sender: {
     userId: string
-    name: string | null
+    name: string
     displayName: string | null
   }
 }

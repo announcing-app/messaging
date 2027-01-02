@@ -94,7 +94,7 @@ describe('the commands of the operator', () => {
       createdAt: expect.any(Number) as number,
       ready: true,
       members: { active: 2, invited: 1, suspended: 0 },
-      storage: { used: 88, capacity: 50_000_000, expands: true },
+      storage: { used: 488, capacity: 50_000_000, expands: true },
       lastWrittenAt: writtenAt,
       next: { act: 'notify', at: writtenAt + 184 * DAY },
     })
@@ -129,11 +129,11 @@ describe('the commands of the operator', () => {
     await write(guest.browser, roomId)
     expect(await operate({ do: 'capacity', room: roomId, capacity: 1_000_000 })).toEqual({
       ok: true,
-      value: { used: 176, capacity: 1_000_000, expands: false },
+      value: { used: 776, capacity: 1_000_000, expands: false },
     })
-    expect(await storage()).toEqual({ used: 176, capacity: 1_000_000, expands: false })
+    expect(await storage()).toEqual({ used: 776, capacity: 1_000_000, expands: false })
     const large = newImage({
-      image: sealedBytes(999_000),
+      image: sealedBytes(998_000),
     })
     expect((await sendImage(owner, roomId, large)).body.error).toBeUndefined()
     expect((await sendImage(owner, roomId, newImage())).body.error).toBe('storage_full')

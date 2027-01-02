@@ -10,11 +10,13 @@
   import { roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
 
-  const { roomId, session, onSession, onDone }: {
+  const { roomId, session, unsure, onSession, onDone, onAgain }: {
     roomId: string
     session: RoomSession | null
+    unsure: boolean
     onSession: (session: RoomSession) => void
     onDone: (session: RoomSession) => void
+    onAgain: () => void
   } = $props()
 
   const available = passkeysAvailable()
@@ -78,7 +80,9 @@
       {m.enter_title()}
     {/if}
   </h1>
-  <p>{m.enter_body()}</p>
+  <p>{unsure
+    ? m.enter_unsure()
+    : m.enter_body()}</p>
   {#if !available}
     <Notice>{m.error_passkeys_missing()}</Notice>
   {:else if message}
@@ -90,6 +94,9 @@
     </Notice>
   {/if}
   <button type='button' data-testid='enter-room' disabled={busy || !available} onclick={enter}>{m.enter_button()}</button>
+  {#if unsure}
+    <button type='button' class='secondary' data-testid='link-again' disabled={busy} onclick={onAgain}>{m.enter_link_again()}</button>
+  {/if}
 </div>
 
 <style>

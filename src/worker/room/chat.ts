@@ -1,6 +1,6 @@
 import type { MemberStatus } from '../../shared/api.ts'
 import type { ChatMember, ChatMessage, ContentKind, MessageKind, Reaction, SystemKind } from '../../shared/chat.ts'
-import { HISTORY_PAGE_SIZE, isContent, SYNC_LIMIT } from '../../shared/chat.ts'
+import { HISTORY_PAGE_LENGTH, HISTORY_PAGE_SIZE, isContent, SYNC_LENGTH, SYNC_LIMIT } from '../../shared/chat.ts'
 
 interface MessageRow extends Record<string, SqlStorageValue> {
   seq: number
@@ -121,15 +121,27 @@ export function setReaction(sql: SqlStorage, id: string, userId: string, body: s
   return toMessage(row)
 }
 
+function takeUpTo(rows: Iterable<MessageRow>, limit: number, length: number): { messages: ChatMessage[], more: boolean } {
+  const messages: ChatMessage[] = []
+  let taken = 0
+  for (const row of rows) {
+    taken += row.body.length + (row.reactions?.length ?? 0)
+    if (messages.length === limit || (messages.length > 0 && taken > length))
+      return { messages, more: true }
+    messages.push(toMessage(row))
+  }
+  return { messages, more: false }
+}
+
 export function pageBefore(sql: SqlStorage, before: number | undefined): { messages: ChatMessage[], more: boolean } {
   const rows = sql.exec<MessageRow>(
     `SELECT ${COLUMNS} FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?`,
     before ?? Number.MAX_SAFE_INTEGER,
     HISTORY_PAGE_SIZE + 1,
-  ).toArray()
-  const more = rows.length > HISTORY_PAGE_SIZE
+  )
+  const { messages, more } = takeUpTo(rows, HISTORY_PAGE_SIZE, HISTORY_PAGE_LENGTH)
   return {
-    messages: rows.slice(0, HISTORY_PAGE_SIZE).reverse().map(toMessage),
+    messages: messages.reverse(),
     more,
   }
 }
@@ -139,23 +151,24 @@ export function changedSince(sql: SqlStorage, rev: number): ChatMessage[] | unde
     `SELECT ${COLUMNS} FROM messages WHERE rev > ? ORDER BY seq LIMIT ?`,
     rev,
     SYNC_LIMIT + 1,
-  ).toArray()
-  return rows.length > SYNC_LIMIT
+  )
+  const { messages, more } = takeUpTo(rows, SYNC_LIMIT, SYNC_LENGTH)
+  return more
     ? undefined
-    : rows.map(toMessage)
+    : messages
 }
 
 export function readSeqOf(sql: SqlStorage, userId: string): number {
   return sql.exec<{ read_seq: number }>('SELECT read_seq FROM users WHERE id = ?', userId).toArray()[0]?.read_seq ?? 0
 }
 
-export function markRead(sql: SqlStorage, userId: string, seq: number): number {
+export function markRead(sql: SqlStorage, userId: string, seq: number): number | undefined {
   const last = sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM messages').one().seq ?? 0
   return sql.exec<{ read_seq: number }>(
-    'UPDATE users SET read_seq = MAX(read_seq, ?) WHERE id = ? RETURNING read_seq',
+    'UPDATE users SET read_seq = ?1 WHERE id = ?2 AND read_seq < ?1 RETURNING read_seq',
     Math.min(seq, last),
     userId,
-  ).one().read_seq
+  ).toArray()[0]?.read_seq
 }
 
 export function unreadCount(sql: SqlStorage, userId: string, limit = -1): number {
@@ -173,7 +186,7 @@ export function unreadCount(sql: SqlStorage, userId: string, limit = -1): number
 }
 
 export function chatMembers(sql: SqlStorage): ChatMember[] {
-  return sql.exec<{ id: string, name: string | null, display_name: string | null, icon: number | null, admin: number, status: MemberStatus }>(
+  return sql.exec<{ id: string, name: string, display_name: string | null, icon: number | null, admin: number, status: MemberStatus }>(
     'SELECT id, name, display_name, CASE WHEN icon IS NULL THEN NULL ELSE icon_version END AS icon, admin, status FROM users ORDER BY position',
   ).toArray().map(row => ({
     userId: row.id,

@@ -5,7 +5,7 @@
   import { onDestroy, onMount } from 'svelte'
   import { PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { ApiError } from '../lib/api.ts'
+  import { ApiError, wasRefused } from '../lib/api.ts'
   import { discardPasskey, isFresh, readKeyMaterial } from '../lib/entry.ts'
   import { finishInvite, openInvite, peekInvite, refreshInvite } from '../lib/invites.ts'
   import { passkeyNotice } from '../lib/notices.ts'
@@ -14,11 +14,12 @@
   import Legal from './Legal.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, secret, legal, onDone }: {
+  const { roomId, secret, legal, onDone, onUnsure }: {
     roomId: string
     secret: string
     legal: LegalLinks
     onDone: (session: RoomSession) => void
+    onUnsure: () => void
   } = $props()
 
   type Phase = 'loading' | 'passphrase' | 'checking' | 'passkey' | 'working' | 'confirm' | 'unavailable' | 'paused'
@@ -31,6 +32,7 @@
   let link: InviteLink | undefined
   let opened: OpenedInvite | undefined
   let created: CreatedPasskey | undefined
+  let gone = false
 
   function forget() {
     opened?.masterKey.fill(0)
@@ -74,6 +76,10 @@
     phase = 'checking'
     try {
       opened = await openInvite(roomId, link, normalized)
+      if (gone) {
+        forget()
+        return
+      }
       passphrase = ''
       phase = 'passkey'
     }
@@ -102,6 +108,11 @@
       }))
     }
     catch (error) {
+      if (!wasRefused(error)) {
+        forget()
+        onUnsure()
+        return
+      }
       discardPasskey(current.creation.value.options.rp.id, passkey)
       created = undefined
       refused(error, 'passkey')
@@ -166,7 +177,10 @@
     }
   })
 
-  onDestroy(forget)
+  onDestroy(() => {
+    gone = true
+    forget()
+  })
 </script>
 
 <div class='screen' data-testid='join' data-phase={phase}>
@@ -194,6 +208,7 @@
             autocapitalize='off'
             autocorrect='off'
             spellcheck='false'
+            writingsuggestions='false'
             required
           />
         </label>
