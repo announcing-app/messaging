@@ -11,7 +11,7 @@
 | M4 画像 | 完了 | 完了条件(画像の送受信、容量の上限の動作が試験で通る)を満たした。PR #5 をマージ済み(2027-01-02)。main を `dev` に取り込み済み。容量の規則の見直しも済(2027-01-02。直すところなし) |
 | M5 ホーム画面アプリと通知 | 完了 | 完了条件(送信側は偽の通知サーバーで、受信側は Service Worker への注入で試験が通る)を満たした。PR #6 をマージ済み(2027-01-02)。main を `dev` に取り込み済み |
 | M6 運用 | 完了 | 完了条件(時刻を進める試験で、削除と予告の規則がすべて通る)を満たした。別の目でのレビューで見つかった 14 件のうち 13 件を直した。PR #7 をマージ済み(2027-01-02)。main を `dev` に取り込み済み |
-| M7 仕上げと公開 | 進行中 | 残りは検証環境での確認と PR #8 のマージ(下の「M7 の残り」)。公開そのものはユーザーの判断([公開の手順](launch.md)) |
+| M7 仕上げと公開 | 公開待ち | 作るものは終わり。PR #8 をマージ済み(2027-01-03)。残りはリリース判定と公開で、時期はユーザーが決める([公開の手順](launch.md)) |
 
 ## 次にやること
 
@@ -27,10 +27,11 @@
 3. 済: 利用規約とプライバシーポリシーへのリンクを、運営者が設定できる(`legal`。本文はユーザーが用意する)。
 4. 済: 新しい版が出たら、開いたままのページが静かなときに読み込み直す。公開の後では、古いページに伝える手段がないので、最初の版に入れた。
 5. 済: 本物の Turnstile と新しいヘッダーの組み合わせ(Cloudflare の公開の試験用キーで、ローカルのビルドに対して。止められたものはなかった)。ゾーンの設定も済み。
-6. PR #8 を下書きで出した(ブランチ `m7-launch`。CI は通過)。検証環境の 19 件が通ったらマージする。検証環境の Room は、無料枠が戻る 2027-01-03 の 9 時(日本時間)まで動かない。
-7. ここから先はユーザーの判断が要る: [公開の手順](launch.md)。
+6. 済: PR #8 をマージした(2027-01-03)。検証環境での確認は、マージの条件から外した(decisions.md「確かめる時期と内容」)。
+7. 済: CI を並べて流すようにし、検証環境への反映と試験を「Release check」(手動)に分けた。
+8. ここから先はユーザーの判断が要る: [公開の手順](launch.md)。
 
-検証環境は Cloudflare の無料プランで動いていて、1 日に書き込める行数は全部で 10 万行。2027-01-02 に使い切り、日本時間の 9 時(UTC の 0 時)まで Room が動かなくなった。CI の検証環境への試験は、本物の環境でしか分からない 19 件に絞った(`@deployed` の印。`E2E_ALL=1` で全部)。
+検証環境は Cloudflare の無料プランで動いていて、1 日に書き込める行数は全部で 10 万行。2027-01-02 に使い切り、日本時間の 9 時(UTC の 0 時)まで Room が動かなくなった。いまは「Release check」のときだけ、本物の環境でしか分からない約 10 件を流す(`@deployed` の印。`E2E_ALL=1` で全部)。
 
 #### 見直しで見つかった点(2027-01-02)
 
@@ -139,13 +140,13 @@
 | D1 `messaging-staging` | 作成済み(場所のヒントは `apac`)。マイグレーション `0001_rooms.sql` を適用済み |
 | Worker `messaging-staging` | ローカルから反映済み(`cf build --mode staging` → `scripts/migrate-remote-d1.mjs` → `cf deploy --prebuilt`。直しは要らなかった)。`https://messaging.here` と Room のサブドメインが応答する |
 | 通し試験 | `E2E_BASE_ORIGIN=https://messaging.here pnpm e2e` で 31 件通過、1 件は外部環境では対象外 |
-| GitHub の環境 `staging` | 作成済み。反映できるブランチは `dev` だけ |
+| GitHub の環境 `staging` | 作成済み。反映できるブランチは `main` と `dev`(`main` は 2027-01-03 に追加。「Release check」を `main` から流すため) |
 | 反映用の API トークン | 名前は `messaging-staging deploy (GitHub Actions)`。アカウントが所有する。権限は Workers Scripts Write、D1 Write、Account Settings Read(このアカウント)と、Workers Routes Write、Zone Read(このゾーン)。期限なし。値は GitHub にしかない |
 | GitHub のシークレット(環境 `staging`) | `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN` を登録済み |
 | GitHub の変数 | `D1_LOCATION_HINT` は `apac`、`STAGING_BASE_DOMAIN` は `messaging.here`。`STAGING_BASE_DOMAIN` を空にすると反映ジョブが止まる |
 
 - GitHub への書き込みは `GH_TOKEN="$(gh auth token --user suzulabo)"` を前に付け、`--repo announcing-app/messaging` を指定する。
-- この PC からも `BASE_DOMAIN=messaging.here pnpm exec cf build --mode staging && BASE_DOMAIN=messaging.here pnpm exec cf deploy --prebuilt` で直接反映できるが、ふだんは CI に任せる。
+- この PC からも `BASE_DOMAIN=messaging.here pnpm exec cf build --mode staging && BASE_DOMAIN=messaging.here pnpm exec cf deploy --prebuilt` で直接反映できるが、ふだんは「Release check」に任せる。
 - この PC の `cf` のログインには、API トークンを作る権限(`account_api_tokens:create`、`user-api-tokens.write`)が付いている。外すときは、ユーザーが `pnpm exec cf auth login --force` で 2 つをオフにして承認し直す。
 - ゾーンの頂点をそのまま基準ドメインにしている(Room は `xxxxxxxx.messaging.here`)。サブドメインの下に置くと、無料の証明書がワイルドカードを覆わない。
 - 公開までは、検証環境のデータは作り直してよい(decisions.md「ドメイン」)。通し試験を向けるたびに試験用の Room が増えるので、公開の前に消す。
