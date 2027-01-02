@@ -285,6 +285,7 @@ export type ApiErrorCode =
   | 'last_admin'
   | 'duplicate'
   | 'storage_full'
+  | 'push_expired'
   | 'unavailable'
 
 export interface ApiErrorBody {

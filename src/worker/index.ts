@@ -15,11 +15,13 @@ import type {
   PasskeysResponse,
   ProfileRequest,
   ProfileResponse,
+  RoomSession,
   SetupFinishResponse,
   SetupOptionsResponse,
   SiteResponse,
 } from '../shared/api.ts'
 import type { ImagesResponse } from '../shared/images.ts'
+import type { PushKeyResponse } from '../shared/push.ts'
 import type { ImagePart, SealedImage } from './room/images.ts'
 import type { Result, Room } from './room/index.ts'
 import type { RelyingParty } from './webauthn.ts'
@@ -34,8 +36,9 @@ import { isLocation, suggestLocation } from '../shared/location.ts'
 import { resolveSite } from '../shared/site.ts'
 import { generateRoomId, isValidRoomId } from '../shared/subdomain.ts'
 import { describeDevice } from './device.ts'
+import { roomManifest } from './manifest.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
-import { isObject, parseAuthentication, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
+import { isObject, parseAuthentication, parsePush, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
 
@@ -113,6 +116,14 @@ function setPass(c: Ctx, token: string): void {
   })
 }
 
+async function sessionOf(c: Ctx, stub: DurableObjectStub<Room>): Promise<RoomSession | null> {
+  const token = passOf(c)
+  const { session, renew } = await stub.session(token)
+  if (token && renew)
+    setPass(c, token)
+  return session
+}
+
 app.use('/api/*', async (c, next) => {
   await next()
   c.header('Cache-Control', 'no-store')
@@ -149,11 +160,17 @@ app.get('/api/site', async (c) => {
   const room = await roomOf(c)
   if (!room)
     return c.json<SiteResponse>({ kind: 'none' }, 404)
-  const token = passOf(c)
-  const { session, renew } = await room.stub.session(token)
-  if (token && renew)
-    setPass(c, token)
-  return c.json<SiteResponse>({ kind: 'room', roomId: room.id, session })
+  return c.json<SiteResponse>({ kind: 'room', roomId: room.id, session: await sessionOf(c, room.stub) })
+})
+
+app.get('/api/room/manifest', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const session = await sessionOf(c, room.stub)
+  if (!session)
+    return failure(c, 'not_entered', 401)
+  return c.json(roomManifest(session.roomName), 200, { 'Content-Type': 'application/manifest+json' })
 })
 
 app.post('/api/rooms', async (c) => {
@@ -270,6 +287,7 @@ const ROOM_ERROR_STATUS: Partial<Record<ApiErrorCode, 401 | 403 | 404 | 409>> = 
   last_admin: 409,
   duplicate: 409,
   storage_full: 409,
+  push_expired: 409,
 }
 
 function roomFailure(c: Ctx, result: Extract<Result<unknown>, { ok: false }>) {
@@ -649,6 +667,44 @@ app.get('/api/room/icons/:userId', async (c) => {
   if (!result.ok)
     return roomFailure(c, result)
   return c.json<IconResponse>(result.value)
+})
+
+app.get('/api/room/push', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.pushKey(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json<PushKeyResponse>(result.value)
+})
+
+app.post('/api/room/push', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const body = await bodyOf(c)
+  const subscription = body && await parsePush(body, c.env.PUSH_HOSTS.split(' '))
+  if (!subscription)
+    return failure(c, 'bad_request', 400)
+  const result = await room.stub.savePush({
+    passToken: passOf(c),
+    origin: room.rp.origin,
+    subscription,
+  })
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
+})
+
+app.post('/api/room/push/remove', async (c) => {
+  const room = await roomOf(c)
+  if (!room)
+    return failure(c, 'room_not_found', 404)
+  const result = await room.stub.removePush(passOf(c))
+  if (!result.ok)
+    return roomFailure(c, result)
+  return c.json({})
 })
 
 app.post('/api/room/leave', async (c) => {

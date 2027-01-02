@@ -172,6 +172,38 @@ const images: Migration = (sql) => {
   `)
 }
 
+const notifications: Migration = (sql) => {
+  sql.exec('ALTER TABLE room ADD COLUMN push_public_key TEXT')
+  sql.exec('ALTER TABLE room ADD COLUMN push_private_key BLOB')
+  sql.exec(`
+    CREATE TABLE push_subscriptions (
+      pass_id INTEGER PRIMARY KEY REFERENCES passes (id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      fallback TEXT NOT NULL,
+      notified_seq INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      retry_at INTEGER,
+      gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1))
+    ) STRICT
+  `)
+  sql.exec(`
+    CREATE TABLE push_tokens (
+      audience TEXT PRIMARY KEY,
+      header TEXT NOT NULL,
+      issued_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID
+  `)
+  sql.exec(`
+    CREATE TABLE previews (
+      seq INTEGER PRIMARY KEY REFERENCES messages (seq),
+      body TEXT NOT NULL
+    ) STRICT
+  `)
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
@@ -182,6 +214,7 @@ export const ROOM_MIGRATIONS: readonly Migration[] = [
   reactions,
   profiles,
   images,
+  notifications,
 ]
 
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
