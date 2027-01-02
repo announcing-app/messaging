@@ -1,7 +1,10 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { WrappedKey } from '../shared/api.ts'
+import type { SavePushRequest } from '../shared/push.ts'
 import { MASTER_KEY_VERSION, WRAPPED_KEY_PATTERN } from '../shared/api.ts'
+import { fromBase64Url } from '../shared/base64url.ts'
 import { SEALED_OVERHEAD } from '../shared/images.ts'
+import { isPushEndpoint, PUSH_AUTH_PATTERN, PUSH_FALLBACK_MAX_LENGTH, PUSH_P256DH_PATTERN } from '../shared/push.ts'
 
 const BASE64URL = /^[\w-]+$/
 const TOKEN = /^[\w-]{43}$/
@@ -44,6 +47,28 @@ export async function parseSealedBytes(value: unknown, maxSize: number): Promise
   return new Uint8Array(data)[0] === MASTER_KEY_VERSION
     ? data
     : undefined
+}
+
+export async function parsePush(value: Json, hosts: readonly string[]): Promise<SavePushRequest | undefined> {
+  const { endpoint, p256dh, auth, fallback } = value
+  if (!isPushEndpoint(endpoint, hosts))
+    return undefined
+  if (typeof p256dh !== 'string' || !PUSH_P256DH_PATTERN.test(p256dh) || typeof auth !== 'string' || !PUSH_AUTH_PATTERN.test(auth))
+    return undefined
+  if (typeof fallback !== 'string' || fallback.length === 0 || fallback.length > PUSH_FALLBACK_MAX_LENGTH)
+    return undefined
+  try {
+    await crypto.subtle.importKey('raw', fromBase64Url(p256dh), { name: 'ECDH', namedCurve: 'P-256' }, false, [])
+  }
+  catch {
+    return undefined
+  }
+  return {
+    endpoint,
+    p256dh,
+    auth,
+    fallback,
+  }
 }
 
 export function parseWrappedKey(value: unknown): WrappedKey | undefined {

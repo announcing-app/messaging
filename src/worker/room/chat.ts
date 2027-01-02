@@ -92,6 +92,7 @@ export function deleteMessage(sql: SqlStorage, id: string, by: 'sender' | 'admin
     id,
   ).one()
   sql.exec('DELETE FROM images WHERE seq = ?', row.seq)
+  sql.exec('DELETE FROM previews WHERE seq = ?', row.seq)
   return toMessage(row)
 }
 
@@ -156,13 +157,17 @@ export function markRead(sql: SqlStorage, userId: string, seq: number): number {
   ).one().read_seq
 }
 
-export function unreadCount(sql: SqlStorage, userId: string): number {
+export function unreadCount(sql: SqlStorage, userId: string, limit = -1): number {
   return sql.exec<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM messages
-     WHERE seq > (SELECT read_seq FROM users WHERE id = ?1)
-       AND (sender IS NULL OR sender <> ?1)
-       AND deleted_by IS NULL`,
+    `SELECT COUNT(*) AS n FROM (
+       SELECT 1 FROM messages
+       WHERE seq > (SELECT read_seq FROM users WHERE id = ?1)
+         AND (sender IS NULL OR sender <> ?1)
+         AND deleted_by IS NULL
+       LIMIT ?2
+     )`,
     userId,
+    limit,
   ).one().n
 }
 

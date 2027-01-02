@@ -9,6 +9,7 @@
     "src/shared",
     "tests/worker",
     "tests/support/authenticator/core",
+    "tests/support/push/core.ts",
     "cloudflare.config.ts",
     ".cloudflare/types"
   ]

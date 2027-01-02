@@ -2,19 +2,42 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simp
 import type { AdminMember, AdminState, CreationOptionsJSON, CredentialDescriptorJSON, IconResponse, MemberStatus, PassesResponse, PasskeysResponse, PassSummary, ProfileRequest, ProfileResponse, RequestOptionsJSON, RoomSession, WrappedKey } from '../../shared/api.ts'
 import type { ChatMessage, ClientFrame, CloseReason, ServerFrame, SystemKind } from '../../shared/chat.ts'
 import type { ImagesResponse } from '../../shared/images.ts'
+import type { PushKeyResponse, SavePushRequest } from '../../shared/push.ts'
+import type { VapidKeys } from '../push/vapid.ts'
 import type { RelyingParty } from '../webauthn.ts'
 import type { Challenge } from './challenge.ts'
 import type { ImagePart, SealedImage } from './images.ts'
+import type { WaitingPush } from './push.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
 import { CLOSE_NOT_ENTERED, CLOSE_REPLACED, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { encodeUserHandle, newUserId } from '../../shared/handle.ts'
+import { SEALED_PREVIEW_PATTERN } from '../../shared/push.ts'
+import { deliver } from '../push/deliver.ts'
+import { newVapidKeys, vapidHeader } from '../push/vapid.ts'
 import { hashToken } from '../tokens.ts'
 import { verifyAuthentication, verifyRegistration } from '../webauthn.ts'
 import { issueChallenge, newChallengeKey, readChallenge } from './challenge.ts'
 import { changedSince, chatMembers, currentRev, deleteMessage, findMessage, insertMessage, insertSystemMessage, markRead, pageBefore, readSeqOf, setReaction, storedBody, unreadCount } from './chat.ts'
 import { imagesBefore, insertImage, readImage } from './images.ts'
+import {
+  clearPreviews,
+  composePush,
+  keepVapidKeys,
+  nextRetry,
+  PUSH_BATCH,
+  pushAudience,
+  readPushToken,
+  readVapidKeys,
+  releaseRetries,
+  removeSubscription,
+  savePreview,
+  savePushToken,
+  saveSubscription,
+  settlePush,
+  waitingPushes,
+} from './push.ts'
 import { migrate } from './schema.ts'
 import { fitsImage, fitsText, storageUse } from './storage.ts'
 
@@ -30,6 +53,9 @@ export const PASS_IDLE_LIFETIME = 400 * DAY
 export const PASS_TOUCH_INTERVAL = HOUR
 export const RECENT_AUTH_LIFETIME = 10 * MINUTE
 export const INVITE_LIFETIME = 30 * DAY
+export const READ_GRACE = 2000
+
+const PUSH_CONCURRENCY = 6
 
 export type RoomError =
   | 'room_exists'
@@ -51,6 +77,7 @@ export type RoomError =
   | 'last_admin'
   | 'duplicate'
   | 'storage_full'
+  | 'push_expired'
   | 'bad_request'
 
 export type Result<T> =
@@ -149,6 +176,7 @@ function creationOptions(input: {
 export class Room extends DurableObject<Env> {
   readonly #sql: SqlStorage
   readonly #schemaVersion: number
+  #alarmAt: number | undefined
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -240,6 +268,84 @@ export class Room extends DurableObject<Env> {
     catch {}
   }
 
+  override async alarm(): Promise<void> {
+    this.#alarmAt = undefined
+    await this.#sendPushes()
+  }
+
+  #wake(at: number): void {
+    if (this.#alarmAt !== undefined && this.#alarmAt <= at)
+      return
+    this.#alarmAt = at
+    void this.ctx.storage.setAlarm(at)
+  }
+
+  #connected(userId: string): boolean {
+    return this.ctx.getWebSockets(userId).length > 0
+  }
+
+  #announce(message: ChatMessage, preview?: string): void {
+    const audience = pushAudience(this.#sql, message.sender!)
+    if (audience.length === 0)
+      return
+    if (preview)
+      savePreview(this.#sql, message.seq, preview)
+    this.#wake(audience.every(userId => this.#connected(userId))
+      ? message.sentAt + READ_GRACE
+      : message.sentAt)
+  }
+
+  #waitingPushes(): WaitingPush[] {
+    return waitingPushes(this.#sql, Date.now() - PASS_IDLE_LIFETIME)
+  }
+
+  #pushableAt(push: WaitingPush): number {
+    return this.#connected(push.userId)
+      ? push.since + READ_GRACE
+      : push.since
+  }
+
+  async #sendPushes(): Promise<void> {
+    const keys = readVapidKeys(this.#sql)
+    if (!keys)
+      return
+    const now = Date.now()
+    releaseRetries(this.#sql, now)
+    const queue = this.#waitingPushes().filter(push => this.#pushableAt(push) <= now).slice(0, PUSH_BATCH)
+    const tokens = new Map<string, string>()
+    for (const audience of new Set(queue.map(push => new URL(push.endpoint).origin)))
+      tokens.set(audience, await this.#pushToken(keys, audience, now))
+    await Promise.all(Array.from({ length: PUSH_CONCURRENCY }, async () => {
+      for (let push = queue.shift(); push; push = queue.shift())
+        await this.#sendPush(tokens.get(new URL(push.endpoint).origin)!, push)
+    }))
+    const next = this.#waitingPushes().map(push => this.#pushableAt(push))
+    const retry = nextRetry(this.#sql)
+    if (retry !== undefined)
+      next.push(retry)
+    if (next.length > 0)
+      this.#wake(Math.min(...next))
+    else
+      clearPreviews(this.#sql)
+  }
+
+  async #pushToken(keys: VapidKeys, audience: string, now: number): Promise<string> {
+    const stored = readPushToken(this.#sql, audience, now)
+    if (stored)
+      return stored
+    const header = await vapidHeader(keys, `https://${this.env.BASE_DOMAIN}`, audience, now)
+    savePushToken(this.#sql, audience, header, now)
+    return header
+  }
+
+  async #sendPush(authorization: string, push: WaitingPush): Promise<void> {
+    const composed = composePush(this.#sql, push)
+    if (!composed)
+      return
+    const outcome = await deliver(authorization, composed.target, composed.message, Date.now())
+    settlePush(this.#sql, push, outcome, Date.now())
+  }
+
   #hello(userId: string, since: number): ServerFrame {
     const changed = Number.isSafeInteger(since) && since > 0
       ? changedSince(this.#sql, since)
@@ -259,7 +365,7 @@ export class Room extends DurableObject<Env> {
   }
 
   #receive(socket: WebSocket, state: SocketState, frame: Partial<Extract<ClientFrame, { t: 'send' }>>): void {
-    const { id, body } = frame
+    const { id, body, preview } = frame
     if (!isMessageId(id))
       return
     if (typeof body !== 'string' || !SEALED_MESSAGE_PATTERN.test(body)) {
@@ -285,6 +391,9 @@ export class Room extends DurableObject<Env> {
       now: Date.now(),
     })
     this.#broadcast({ t: 'message', message })
+    this.#announce(message, typeof preview === 'string' && SEALED_PREVIEW_PATTERN.test(preview)
+      ? preview
+      : undefined)
   }
 
   #read(socket: WebSocket, state: SocketState, seq: number): void {
@@ -873,8 +982,10 @@ export class Room extends DurableObject<Env> {
     })
     if (!result.ok)
       return result
-    if (result.value)
+    if (result.value) {
       this.#broadcast({ t: 'message', message: result.value })
+      this.#announce(result.value)
+    }
     return ok(null)
   }
 
@@ -963,6 +1074,50 @@ export class Room extends DurableObject<Env> {
     return row?.icon
       ? ok({ version: row.icon_version, icon: row.icon })
       : fail('not_found')
+  }
+
+  async pushKey(passToken: string | undefined): Promise<Result<PushKeyResponse>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    const { publicKey } = readVapidKeys(this.#sql) ?? keepVapidKeys(this.#sql, await newVapidKeys())
+    return ok({ publicKey })
+  }
+
+  async savePush(input: { passToken: string | undefined, origin: string, subscription: SavePushRequest }): Promise<Result<null>> {
+    const hash = input.passToken
+      ? await hashToken(input.passToken)
+      : undefined
+    return this.ctx.storage.transactionSync((): Result<null> => {
+      const pass = hash
+        ? this.#pass(hash, Date.now())
+        : undefined
+      if (!pass)
+        return fail('not_entered')
+      if (!readVapidKeys(this.#sql))
+        return fail('bad_request')
+      return saveSubscription(this.#sql, pass.id, input.origin, input.subscription)
+        ? ok(null)
+        : fail('push_expired')
+    })
+  }
+
+  async removePush(passToken: string | undefined): Promise<Result<null>> {
+    const hash = passToken
+      ? await hashToken(passToken)
+      : undefined
+    const pass = hash
+      ? this.#pass(hash, Date.now())
+      : undefined
+    if (!pass)
+      return fail('not_entered')
+    removeSubscription(this.#sql, pass.id)
+    return ok(null)
   }
 
   async leave(passToken: string | undefined): Promise<Result<null>> {

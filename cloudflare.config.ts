@@ -1,7 +1,14 @@
 import process from 'node:process'
 import { bindings, defineConfig, exports, triggers } from 'cf/config'
-import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID } from './src/shared/local.ts'
+import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST } from './src/shared/local.ts'
 import * as entrypoint from './src/worker/index.ts' with { type: 'cf-worker' }
+
+const PUSH_HOSTS = [
+  'fcm.googleapis.com',
+  '*.push.apple.com',
+  '*.push.services.mozilla.com',
+  '*.notify.windows.com',
+]
 
 function deployedBaseDomain(mode: string): string {
   const value = process.env.BASE_DOMAIN
@@ -46,6 +53,9 @@ export default defineConfig(({ mode }) => {
         DB: bindings.d1(deployed
           ? { name }
           : { name, id: LOCAL_DATABASE_ID }),
+        PUSH_HOSTS: bindings.text((deployed
+          ? PUSH_HOSTS
+          : [...PUSH_HOSTS, LOCAL_PUSH_HOST]).join(' ')),
       },
       exports: {
         Room: exports.durableObject({ storage: 'sqlite' }),
