@@ -2,6 +2,7 @@ import type { PushMessage } from '../../shared/push.ts'
 import { fromBase64Url, utf8 } from '../../shared/base64url.ts'
 import { isDeletionNotice } from '../../shared/chat.ts'
 import { NOTICE_PERIOD } from '../../shared/lifetime.ts'
+import { logProblem } from '../log.ts'
 import { encryptPush } from './encrypt.ts'
 
 export const PUSH_PADDED_SIZE = 3000
@@ -87,7 +88,7 @@ export async function deliver(authorization: string, target: PushTarget, message
     return outcome
   }
   catch (error) {
-    console.warn(`Push to ${host} failed`, error)
+    logProblem(`Push to ${host} failed`, error)
     return { kind: 'later', after: 0 }
   }
   finally {

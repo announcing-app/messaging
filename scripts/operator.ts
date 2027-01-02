@@ -29,6 +29,8 @@ const USAGE = `Usage: pnpm operator --mode <local|staging|production> <command>
   turnstile --remove              Ask visitors to pass Turnstile, or stop asking
   alerts <https address>
   alerts --remove                 Post a message there when a daily limit is reached
+  legal [--terms <https address>] [--privacy <https address>]
+  legal --remove                  Link to your terms of use and privacy policy
 
 <room> is the first part of its address. --json prints the plain result.
 BASE_DOMAIN has to be set for staging and production.`
@@ -259,6 +261,8 @@ function describeService(report: ServiceReport): string {
         ? 'on'
         : 'off',
     ],
+    ['Terms of use', report.legal.terms ?? '-'],
+    ['Privacy policy', report.legal.privacy ?? '-'],
   ])
 }
 
@@ -309,6 +313,8 @@ async function main(): Promise<void> {
       note: { type: 'string', default: '' },
       day: { type: 'string' },
       network: { type: 'string' },
+      terms: { type: 'string' },
+      privacy: { type: 'string' },
     },
   })
   const [name, ...operands] = positionals
@@ -422,6 +428,18 @@ async function main(): Promise<void> {
       }, () => values.remove
         ? 'Nobody is alerted any more.'
         : 'The address took a test alert.')
+    case 'legal': {
+      const links = {
+        terms: values.terms ?? null,
+        privacy: values.privacy ?? null,
+      }
+      if ((links.terms !== null || links.privacy !== null) === Boolean(values.remove))
+        throw new Problem(USAGE)
+      return await perform({ do: 'legal', links }, () => table([
+        ['Terms of use', links.terms ?? '-'],
+        ['Privacy policy', links.privacy ?? '-'],
+      ]))
+    }
     default:
       throw new Problem(USAGE)
   }

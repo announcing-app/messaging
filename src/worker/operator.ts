@@ -5,6 +5,7 @@ import { CAPACITY_MAX, CAPACITY_MIN, CODE_NOTE_MAX_LENGTH, CODE_USES_MAX, COMMAN
 import { isLabel } from '../shared/site.ts'
 import { alertOperator } from './creation.ts'
 import { findEntry, removeEntry, setAlias } from './directory.ts'
+import { logProblem } from './log.ts'
 import { readSettings, writeSetting } from './settings.ts'
 import { isObject, parseToken } from './validate.ts'
 
@@ -36,6 +37,10 @@ function isCount(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
 }
 
+function isAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('https://') && URL.canParse(value)
+}
+
 function inRoom(act: (context: OperatorContext, entry: DirectoryEntry, stub: DurableObjectStub<Room>, input: Input) => Promise<OperatorResult>): Handler {
   return async (context, input) => {
     const entry = typeof input.room === 'string'
@@ -60,6 +65,7 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
       roomsPerAddress: settings.roomsPerAddress,
       challenge: settings.challenge !== null,
       alerts: settings.alerts !== null,
+      legal: settings.legal,
     } satisfies ServiceReport)
   },
 
@@ -161,8 +167,16 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
     return done()
   },
 
+  legal: async ({ db }, { links }) => {
+    if (!isObject(links) || [links.terms, links.privacy].some(link => link !== null && !isAddress(link)))
+      return refuse('The documents need an https address.')
+    await writeSetting(db, 'terms', links.terms as string | null)
+    await writeSetting(db, 'privacy', links.privacy as string | null)
+    return done()
+  },
+
   alerts: async ({ db, domain }, { url }) => {
-    if (url !== null && !(typeof url === 'string' && url.startsWith('https://') && URL.canParse(url)))
+    if (url !== null && !isAddress(url))
       return refuse('Alerts can only go to an https address.')
     await writeSetting(db, 'alerts', url)
     if (url !== null && !await alertOperator(url, `${domain}: alerts will arrive here.`))
@@ -193,7 +207,7 @@ async function perform(context: OperatorContext, input: Input | undefined): Prom
     return await HANDLERS[input.do as OperatorCommand['do']](context, input)
   }
   catch (error) {
-    console.error('An operator command failed', error)
+    logProblem(`The command ${input.do} failed`, error)
     return refuse('The command failed. The log of the Worker has the reason.')
   }
 }

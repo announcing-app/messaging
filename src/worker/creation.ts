@@ -3,6 +3,7 @@ import type { Settings } from './settings.ts'
 import { randomToken } from '../shared/base64url.ts'
 import { CODE_PATTERN } from '../shared/operator.ts'
 import { hashNetwork, networksOf } from './address.ts'
+import { logProblem } from './log.ts'
 import { hashToken } from './tokens.ts'
 import { passesTurnstile, TURNSTILE_TOKEN_MAX_LENGTH } from './turnstile.ts'
 
@@ -117,7 +118,7 @@ export async function alertOperator(url: string, text: string): Promise<boolean>
     return response.ok
   }
   catch (error) {
-    console.error('The alert could not be sent', error)
+    logProblem('The alert could not be sent', error)
     return false
   }
 }
