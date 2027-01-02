@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './support/fixtures.ts'
 import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
-import { fileOf, look, picture, sendPictures, withExif } from './support/pictures.ts'
+import { fileOf, keepFiles, look, picture, sendPictures, withExif } from './support/pictures.ts'
 import { site } from './support/site.ts'
 import { storedFiles } from './support/state.ts'
 
@@ -20,6 +20,7 @@ const ENDS: [number, number][] = [
 
 async function roomOfTwo(device: (options?: DeviceOptions) => Promise<Device>, name: string) {
   const admin = await device()
+  await keepFiles(admin.context)
   const room = await openRoomWithPassphrase(admin, name, PASSPHRASE)
   const link = await inviteMember(admin.page, 'Hana')
   await backToChat(admin.page)

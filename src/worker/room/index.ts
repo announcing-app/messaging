@@ -1352,6 +1352,11 @@ export class Room extends DurableObject<Env> {
     await this.#erase()
   }
 
+  async wake(): Promise<boolean> {
+    this.#wakeForLife()
+    return this.#created
+  }
+
   async moved(alias: string | null): Promise<void> {
     if (!this.#room())
       return

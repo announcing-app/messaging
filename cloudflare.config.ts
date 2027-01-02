@@ -1,6 +1,6 @@
 import process from 'node:process'
 import { bindings, defineConfig, exports, triggers } from 'cf/config'
-import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST, LOCAL_TURNSTILE_URL } from './src/shared/local.ts'
+import { baseDomainFor, isDeployed, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST, LOCAL_TURNSTILE_URL } from './src/shared/local.ts'
 import * as entrypoint from './src/worker/index.ts' with { type: 'cf-worker' }
 
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
@@ -11,18 +11,9 @@ const PUSH_HOSTS = [
   '*.notify.windows.com',
 ]
 
-function deployedBaseDomain(mode: string): string {
-  const value = process.env.BASE_DOMAIN
-  if (!value)
-    throw new Error(`BASE_DOMAIN must be set to build in "${mode}" mode`)
-  return value
-}
-
 export default defineConfig(({ mode }) => {
-  const deployed = mode === 'staging' || mode === 'production'
-  const baseDomain = deployed
-    ? deployedBaseDomain(mode)
-    : LOCAL_BASE_DOMAIN
+  const deployed = isDeployed(mode)
+  const baseDomain = baseDomainFor(mode, process.env.BASE_DOMAIN)
   const name = mode === 'production'
     ? 'messaging'
     : mode === 'staging'

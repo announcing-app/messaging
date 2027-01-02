@@ -53,6 +53,7 @@ async function room() {
         status: response.status,
         type: response.headers.get('Content-Type'),
         cache: response.headers.get('Cache-Control'),
+        sniffing: response.headers.get('X-Content-Type-Options'),
         bytes: new Uint8Array(await response.arrayBuffer()),
       }
     },
@@ -87,6 +88,7 @@ describe('sending an image', () => {
       status: 200,
       type: 'application/octet-stream',
       cache: 'no-store',
+      sniffing: 'nosniff',
       bytes: image.image,
     })
     expect(await read(owner, image.id, '/thumbnail')).toMatchObject({ status: 200, bytes: image.thumbnail })

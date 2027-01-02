@@ -16,9 +16,11 @@ import type {
 import type { ServerFrame } from '../../../src/shared/chat.ts'
 import type { OperatorCommand, OperatorResult } from '../../../src/shared/operator.ts'
 import type { SoftAuthenticator } from '../../support/authenticator/core/index.ts'
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { randomToken } from '../../../src/shared/base64url.ts'
 import { newUserId } from '../../../src/shared/handle.ts'
+import worker from '../../../src/worker/index.ts'
 import { hashToken } from '../../../src/worker/tokens.ts'
 import { SoftAuthenticator as Authenticator } from '../../support/authenticator/core/index.ts'
 
@@ -389,4 +391,12 @@ export async function issueCode(uses = 1, lifetime = 60 * 60 * 1000): Promise<st
   if (!result.ok)
     throw new Error(result.error)
   return code
+}
+
+export async function runSchedule(now = Date.now()): Promise<void> {
+  const context = createExecutionContext()
+  await worker.scheduled(createScheduledController({
+    scheduledTime: new Date(now),
+  }), env, context)
+  await waitOnExecutionContext(context)
 }

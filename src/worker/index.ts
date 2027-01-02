@@ -46,6 +46,7 @@ import { roomManifest } from './manifest.ts'
 import { runOperations, tidyOperations } from './operator.ts'
 import { CHALLENGE_LIFETIME } from './room/index.ts'
 import { readSettings } from './settings.ts'
+import { visitRooms } from './upkeep.ts'
 import { isObject, parseAuthentication, parsePush, parseRegistration, parseSealed, parseSealedBytes, parseToken, parseWrappedKey } from './validate.ts'
 
 export { Room } from './room/index.ts'
@@ -62,6 +63,12 @@ interface App {
 }
 type Ctx = Context<App>
 
+const ANSWER_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'`,
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'X-Content-Type-Options': 'nosniff',
+}
 const PASS_COOKIE = 'pass'
 const PASS_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 const MAX_BODY_SIZE = 32 * 1024
@@ -172,7 +179,8 @@ async function sessionOf(c: Ctx, stub: DurableObjectStub<Room>): Promise<RoomSes
 
 app.use('/api/*', async (c, next) => {
   await next()
-  c.header('Cache-Control', 'no-store')
+  for (const [name, value] of Object.entries(ANSWER_HEADERS))
+    c.header(name, value)
 })
 
 app.use('/api/*', async (c, next) => {
@@ -937,8 +945,9 @@ app.all('/api/*', c => failure(c, 'not_found', 404))
 
 export default {
   fetch: app.fetch,
-  async scheduled(controller, env) {
+  async scheduled(controller, env, ctx) {
     await tidyCreation(env.DB, controller.scheduledTime)
     await tidyOperations(env.DB, controller.scheduledTime)
+    await visitRooms(env.DB, ctx.exports.Room, controller.scheduledTime)
   },
 } satisfies ExportedHandler<Env>

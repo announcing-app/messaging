@@ -1,10 +1,9 @@
 import type { AdminState } from '../../src/shared/api.ts'
 import type { OperatorCommand, OperatorResult, RoomReport } from '../../src/shared/operator.ts'
-import { createScheduledController, runInDurableObject } from 'cloudflare:test'
+import { runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMMAND_LIFETIME, NO_SUCH_ROOM } from '../../src/shared/operator.ts'
-import worker from '../../src/worker/index.ts'
 import { SoftAuthenticator } from '../support/authenticator/core/index.ts'
 import {
   addMember,
@@ -18,6 +17,7 @@ import {
   openRoom,
   operate,
   roomOrigin,
+  runSchedule,
   sealedBody,
   sealedBytes,
   sendImage,
@@ -306,9 +306,7 @@ describe('running the commands', () => {
   it('leaves nothing behind after a day', async () => {
     await request('old', { do: 'status' }, Date.now() - 2 * DAY)
     await request('new', { do: 'status' })
-    await worker.scheduled(createScheduledController({
-      scheduledTime: new Date(),
-    }), env)
+    await runSchedule()
     const { results } = await env.DB.prepare(`SELECT id FROM operations WHERE id IN ('old', 'new')`).all()
     expect(results).toEqual([
       { id: 'new' },

@@ -68,7 +68,15 @@ The `verify` skill explains how to read failures.
 - What an operator can change while the service runs is a row in the table `settings`, not a variable of the Worker. Without a row, the default in `src/worker/settings.ts` applies.
 - `admit` in `src/worker/creation.ts` decides who may create a room. A valid code lets its holder past everything else. Without one, Turnstile comes first (when the operator has set its keys), then the limit of the day and that of the network. In IPv6 a network is a /64, and the /48 around it may create three times as many. Networks are stored as a keyed hash, and the key is deleted with its day.
 - A deployed Worker runs `scheduled` once a day, which removes what is no longer needed from the directory: the networks of past days, codes that are used up, and commands that nobody asked about. There is no schedule locally.
+- The same schedule visits every room once in 32 days (`src/worker/upkeep.ts`). Cloudflare gives up on an alarm after some failures, and a room that nobody opens would then never be deleted. The visit sets the alarm again, and removes entries of the directory whose room holds nothing.
 - The script of Turnstile is loaded on the base domain only, and only when it is needed. It must never run on the address of a room, where it could read what is written.
+
+## Headers
+
+- `vite.config.ts` writes the headers of the pages into the file `_headers` of the build, because the rule for the base domain needs its name. The dev server and the Worker do not see that file. `src/worker/index.ts` sets the headers of the API (`ANSWER_HEADERS`).
+- The content policy lets only our own files run, and lets a page talk only to its own origin. On the base domain it also allows Turnstile. Never add another origin for the rooms. An inline script, an inline `style` attribute and `fetch` of a `blob:` address are blocked as well.
+- Every end-to-end test fails when the policy blocked something in one of its pages.
+- Do not let browsers keep the files under `/assets/` without asking. Right after a deployment, such an address can answer with `index.html`, and that answer would be kept.
 
 ## Lifetime of a room
 
