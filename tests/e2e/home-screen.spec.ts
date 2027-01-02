@@ -2,14 +2,13 @@ import type { Page } from '@playwright/test'
 import { asApp, asSafari } from './support/browsers.ts'
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, horizontalOverflow, openRoom } from './support/flows.ts'
-import { DEPLOYED } from './support/site.ts'
 
 function manifestLink(page: Page) {
   return page.locator('link[rel="manifest"]')
 }
 
 test.describe('adding a room to the home screen', () => {
-  test('gives the members an app with the name of the room', DEPLOYED, async ({ device }) => {
+  test('gives the members an app with the name of the room', async ({ device }) => {
     const owner = await device()
     const room = await createRoom(owner.page, 'Family')
     await expect(manifestLink(owner.page)).toHaveCount(0)

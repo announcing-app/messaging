@@ -235,7 +235,7 @@ test.describe('the name of the room', () => {
 })
 
 test.describe('signed-in devices', () => {
-  test('a member signs out another device, and an admin signs out a member\'s device', DEPLOYED, async ({ device }) => {
+  test('a member signs out another device, and an admin signs out a member\'s device', async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Devices', PASSPHRASE)
     const phone = await device()

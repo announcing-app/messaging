@@ -2,7 +2,7 @@ import type { Request } from '@playwright/test'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { expect, test } from './support/fixtures.ts'
 import { answerPassphrase, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
-import { DEPLOYED, site } from './support/site.ts'
+import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -19,7 +19,7 @@ function mentions(requests: Request[], text: string): boolean {
 }
 
 test.describe('inviting a member', () => {
-  test('an admin invites a person, who joins with the passphrase and a new passkey', DEPLOYED, async ({ device }) => {
+  test('an admin invites a person, who joins with the passphrase and a new passkey', async ({ device }) => {
     const admin = await device()
     await admin.context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const sent: Request[] = []

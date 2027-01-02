@@ -53,14 +53,14 @@ BASE_DOMAIN=example.com pnpm operator --mode production code --note "for my fami
 
 ## Deploy from GitHub
 
-The workflow **Deploy to production** builds and deploys the branch `main`. It runs only when somebody starts it, and only for a commit that has passed CI. In a fork of this repository:
+The workflow **Deploy to production** builds and deploys the branch `main`. It runs only when somebody starts it, and only for a commit that has passed the workflow **Release check**. In a fork of this repository:
 
 1. Create an API token in the Cloudflare dashboard. For your account it needs **Workers Scripts: Edit**, **D1: Edit** and **Account Settings: Read**, and for the domain **Workers Routes: Edit** and **Zone: Read**.
 2. In the settings of the repository, create the environment `production` and allow only the branch `main` to use it.
 3. Add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to that environment, and the variable `PRODUCTION_BASE_DOMAIN` to the repository. The variable `D1_LOCATION_HINT` is optional.
-4. Start the workflow from the **Actions** tab.
+4. In the **Actions** tab, start **Release check** on the branch `main`. Once it has passed, start **Deploy to production**.
 
-A push to the branch `dev` can deploy to a second installation and run some of the end-to-end tests against it. That needs an environment `staging` with two secrets of the same names, and the variable `STAGING_BASE_DOMAIN` in the repository.
+The release check runs all tests on a local server. It can also deploy to a second installation, and test there what only a real environment can show. That needs an environment `staging` with two secrets of the same names, and the variable `STAGING_BASE_DOMAIN` in the repository.
 
 - Use a separate domain for it, never a subdomain of the real one.
 - Use a separate Cloudflare account. The permissions of a token apply to all Workers and databases of an account, so the token of the staging environment could otherwise replace the real service.

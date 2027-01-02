@@ -17,7 +17,7 @@ test.describe('pages', () => {
     await expect(page.getByTestId('not-found')).toBeVisible()
   })
 
-  test('two subdomains are separate sites', DEPLOYED, async ({ page }) => {
+  test('two subdomains are separate sites', async ({ page }) => {
     await page.goto(site.room('k7m2p9xq'))
     await page.evaluate(() => localStorage.setItem('marker', 'first room'))
     await page.goto(site.room('w3e5r7t9'))
@@ -112,7 +112,7 @@ test.describe('pages', () => {
     })
   })
 
-  test('a host below a room is not a site', DEPLOYED, async ({ page }) => {
+  test('a host below a room is not a site', async ({ page }) => {
     test.skip(site.external, 'needs a wildcard for a second level of subdomains')
     await page.goto(site.room('deeper.k7m2p9xq'))
     await expect(page.getByTestId('not-found')).toBeVisible()

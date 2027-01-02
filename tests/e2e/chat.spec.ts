@@ -207,7 +207,7 @@ test.describe('talking', () => {
     await expect(member.page.getByTestId('unread-mark')).toHaveCount(0)
   })
 
-  test('what is written while the connection is down arrives once it returns', DEPLOYED, async ({ device }) => {
+  test('what is written while the connection is down arrives once it returns', async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Tunnel')
     let down = false
     const open: { close: () => Promise<void> }[] = []
