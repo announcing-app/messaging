@@ -62,6 +62,7 @@ export async function readKeyMaterial(rpId: string, created: CreatedPasskey): Pr
 interface PasskeySignals {
   signalUnknownCredential?: (options: { rpId: string, credentialId: string }) => Promise<void>
   signalAllAcceptedCredentials?: (options: { rpId: string, userId: string, allAcceptedCredentialIds: string[] }) => Promise<void>
+  signalCurrentUserDetails?: (options: { rpId: string, userId: string, name: string, displayName: string }) => Promise<void>
 }
 
 function signals(): PasskeySignals {
@@ -74,11 +75,25 @@ export function discardCredential(rpId: string, credentialId: string): void {
   signals().signalUnknownCredential?.({ rpId, credentialId }).catch(() => {})
 }
 
-export function discardAllPasskeys(roomId: string, userId: string): void {
-  signals().signalAllAcceptedCredentials?.({
+function inThisRoom(roomId: string, userId: string) {
+  return {
     rpId: location.hostname.split('.').slice(1).join('.'),
     userId: encodeUserHandle({ roomId, userId }),
+  }
+}
+
+export function discardAllPasskeys(roomId: string, userId: string): void {
+  signals().signalAllAcceptedCredentials?.({
+    ...inThisRoom(roomId, userId),
     allAcceptedCredentialIds: [],
+  }).catch(() => {})
+}
+
+export function renamePasskeys(roomId: string, userId: string, roomName: string): void {
+  signals().signalCurrentUserDetails?.({
+    ...inThisRoom(roomId, userId),
+    name: roomName,
+    displayName: roomName,
   }).catch(() => {})
 }
 

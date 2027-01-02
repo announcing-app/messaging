@@ -4,7 +4,7 @@
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { discardAllPasskeys } from '../lib/entry.ts'
+  import { discardAllPasskeys, renamePasskeys } from '../lib/entry.ts'
   import { openPicture } from '../lib/images.ts'
   import { readInviteSecret } from '../lib/invites.ts'
   import { clearMasterKey, loadMasterKey } from '../lib/keystore.ts'
@@ -52,6 +52,8 @@
   function opened() {
     unlocked = true
     clearSetupLink()
+    if (session)
+      renamePasskeys(props.roomId, session.userId, session.roomName)
     resumeNotifications().then(value => notifications = value).catch((error: unknown) => console.error(error))
   }
 
@@ -94,6 +96,13 @@
   function showRole(admin: boolean) {
     if (session)
       session = { ...session, admin }
+  }
+
+  function showRoomName(roomName: string) {
+    if (!session || session.roomName === roomName)
+      return
+    session = { ...session, roomName }
+    renamePasskeys(props.roomId, session.userId, roomName)
   }
 
   async function ended(reason: CloseReason) {
@@ -171,6 +180,7 @@
     onImages={() => view = 'images'}
     onAdmin={() => view = 'admin'}
     onRole={showRole}
+    onRoomName={showRoomName}
     onMembers={() => memberChanges++}
     onImageArrived={() => imageArrivals++}
     onImageRemoved={id => removedImages.add(id)}

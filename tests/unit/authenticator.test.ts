@@ -184,6 +184,17 @@ describe('soft authenticator', () => {
     expect(authenticator.signals).toEqual([member.id])
   })
 
+  it('takes a new name for the credentials of a user', async () => {
+    const authenticator = new SoftAuthenticator()
+    await authenticator.create(origin, creation('dXNlci0x'))
+    await authenticator.create(origin, creation('dXNlci0y'))
+    authenticator.signalUserDetails('other.localhost', 'dXNlci0y', 'Elsewhere', 'Elsewhere')
+    authenticator.signalUserDetails(rpId, 'dXNlci0y', 'Lunch', 'Lunch club')
+    const [first, second] = authenticator.credentials()
+    expect(first!.userName).not.toBe('Lunch')
+    expect(second).toMatchObject({ userName: 'Lunch', userDisplayName: 'Lunch club' })
+  })
+
   it('fails once when the user cancels', async () => {
     const authenticator = new SoftAuthenticator()
     authenticator.failNext()

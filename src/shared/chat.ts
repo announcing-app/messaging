@@ -28,6 +28,7 @@ export const SYSTEM_KINDS = [
   'suspended',
   'admin_added',
   'admin_removed',
+  'renamed',
   ...DELETION_NOTICES,
 ] as const
 export type SystemKind = typeof SYSTEM_KINDS[number]
@@ -73,6 +74,7 @@ export type ServerFrame =
   | {
     t: 'hello'
     userId: string
+    roomName: string
     rev: number
     reset: boolean
     messages: ChatMessage[]
@@ -85,6 +87,7 @@ export type ServerFrame =
   | { t: 'history', before: number, messages: ChatMessage[], more: boolean }
   | { t: 'read', seq: number }
   | { t: 'members', members: ChatMember[] }
+  | { t: 'room', name: string }
   | { t: 'rejected', id: string, reason: RejectReason }
   | { t: 'closed', reason: CloseReason }
 

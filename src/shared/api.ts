@@ -187,12 +187,17 @@ export interface AdminMember {
 
 export interface AdminState {
   userId: string
+  roomName: string
   passphrase: string | null
   joiningPaused: boolean
   members: AdminMember[]
   memberLimit: number
   storage: StorageUse
   deletion: PlannedDeletion | null
+}
+
+export interface RenameRoomRequest {
+  name: string
 }
 
 export interface RenameMemberRequest {

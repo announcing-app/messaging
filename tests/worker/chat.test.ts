@@ -41,6 +41,7 @@ describe('connecting', () => {
     expect(await socket.expect('hello')).toEqual({
       t: 'hello',
       userId: ownerId,
+      roomName: 'Test room',
       rev: 0,
       reset: true,
       messages: [],

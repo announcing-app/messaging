@@ -8,6 +8,7 @@ type BridgeRequest =
   | { op: 'get', options: RequestOptions }
   | { op: 'signal', rpId: string, credentialId: string }
   | { op: 'accept', rpId: string, userId: string, allAcceptedCredentialIds: string[] }
+  | { op: 'describe', rpId: string, userId: string, name: string, displayName: string }
 
 export interface AttachOptions {
   hybrid?: SoftAuthenticator[]
@@ -23,6 +24,10 @@ export async function attachAuthenticator(context: BrowserContext, authenticator
       }
       if (request.op === 'accept') {
         authenticator.signalAllAccepted(request.rpId, request.userId, request.allAcceptedCredentialIds)
+        return { ok: true }
+      }
+      if (request.op === 'describe') {
+        authenticator.signalUserDetails(request.rpId, request.userId, request.name, request.displayName)
         return { ok: true }
       }
       if (request.op === 'create')

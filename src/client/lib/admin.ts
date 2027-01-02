@@ -4,6 +4,7 @@ import type {
   CreateInviteRequest,
   MemberRequest,
   RenameMemberRequest,
+  RenameRoomRequest,
   RevokeMemberPassRequest,
   SetJoiningRequest,
   SetPassphraseRequest,
@@ -25,6 +26,7 @@ export interface Member extends Omit<AdminMember, 'name'> {
 
 export interface AdminView {
   userId: string
+  roomName: string
   passphrase: string | undefined
   joiningPaused: boolean
   members: Member[]
@@ -55,6 +57,7 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
   const key = await roomKey()
   return {
     userId: state.userId,
+    roomName: state.roomName,
     passphrase: await reveal(key, { purpose: 'passphrase', roomId, id: roomId }, state.passphrase),
     joiningPaused: state.joiningPaused,
     members: await Promise.all(state.members.map(async member => ({
@@ -69,6 +72,11 @@ async function view(roomId: string, state: AdminState): Promise<AdminView> {
 
 export async function fetchAdmin(roomId: string): Promise<AdminView> {
   return await view(roomId, await get<AdminState>('/api/room/admin'))
+}
+
+export async function renameRoom(roomId: string, name: string): Promise<AdminView> {
+  const body: RenameRoomRequest = { name }
+  return await view(roomId, await post<AdminState>('/api/room/admin/name', body))
 }
 
 export async function savePassphrase(roomId: string, passphrase: string): Promise<AdminView> {

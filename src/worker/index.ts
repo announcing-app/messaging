@@ -500,6 +500,12 @@ app.get('/api/room/admin', async (c) => {
 })
 
 adminAction(
+  '/api/room/admin/name',
+  body => normalizeRoomName(body.name),
+  (stub, passToken, name) => stub.renameRoom({ passToken, name }),
+)
+
+adminAction(
   '/api/room/admin/passphrase',
   body => parseSealed(body.passphrase, SEALED_PASSPHRASE_PATTERN),
   (stub, passToken, passphrase) => stub.setPassphrase({ passToken, passphrase }),

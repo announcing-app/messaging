@@ -39,7 +39,7 @@
   import Thumbnail from './Thumbnail.svelte'
   import Viewer from './Viewer.svelte'
 
-  const { roomId, session, thumbnails, hidden, offer, onSettings, onImages, onAdmin, onRole, onMembers, onImageArrived, onImageRemoved, onEnded }: {
+  const { roomId, session, thumbnails, hidden, offer, onSettings, onImages, onAdmin, onRole, onRoomName, onMembers, onImageArrived, onImageRemoved, onEnded }: {
     roomId: string
     session: RoomSession
     thumbnails: Thumbnails
@@ -49,6 +49,7 @@
     onImages: () => void
     onAdmin: () => void
     onRole: (admin: boolean) => void
+    onRoomName: (name: string) => void
     onMembers: () => void
     onImageArrived: () => void
     onImageRemoved: (id: string) => void
@@ -138,6 +139,7 @@
     suspended: m.chat_system_suspended,
     admin_added: m.chat_system_admin_added,
     admin_removed: m.chat_system_admin_removed,
+    renamed: m.chat_system_renamed,
   }
 
   const PROBLEM_TEXT: Record<Problem, () => string> = {
@@ -508,6 +510,7 @@
       if (frame.reset || frame.messages.some(message => message.kind === 'image'))
         onImageArrived()
       showRole(frame.members)
+      onRoomName(frame.roomName)
       await tick()
       const marker = fresh
         ? list?.querySelector('[data-unread]')
@@ -519,6 +522,8 @@
       settle()
       return
     }
+    if (frame.t === 'room')
+      onRoomName(frame.name)
     if (!timeline)
       return
     if (frame.t === 'message') {

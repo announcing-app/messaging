@@ -3,10 +3,10 @@
   import type { AdminView, Member } from '../lib/admin.ts'
   import type { Prepared } from '../lib/entry.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
-  import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, PASSPHRASE_MIN_LENGTH } from '../../shared/api.ts'
+  import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName, normalizeRoomName, PASSPHRASE_MIN_LENGTH, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { EXPANDED_CAPACITY, EXPANSION_DAYS, EXPANSION_WRITERS, STORAGE_WARNING } from '../../shared/images.ts'
   import { normalizePassphrase } from '../crypto/invite.ts'
-  import { createInvite, fetchAdmin, renameMember, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
+  import { createInvite, fetchAdmin, renameMember, renameRoom, revokeInvite, revokeMemberPass, savePassphrase, setJoining, setRole, suspendMember } from '../lib/admin.ts'
   import { ApiError } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { isFresh, prepareEntry, readMasterKey } from '../lib/entry.ts'
@@ -33,8 +33,9 @@
   let phase = $state<Phase>('locked')
   let view = $state<AdminView>()
   let message = $state<string>()
-  let saved = $state(false)
+  let saved = $state<'passphrase' | 'name'>()
   let newPassphrase = $state('')
+  let roomName = $state('')
   let memberName = $state('')
   let selectedId = $state<string>()
   let link = $state<{ name: string, url: string }>()
@@ -126,6 +127,7 @@
       return lock(notice(error))
     }
     masterKey = key
+    roomName = view.roomName
     phase = 'ready'
   }
 
@@ -133,7 +135,7 @@
     if (!masterKey)
       return false
     message = undefined
-    saved = false
+    saved = undefined
     phase = 'working'
     actions++
     try {
@@ -173,18 +175,33 @@
     })
   }
 
+  async function changeRoomName(event: SubmitEvent) {
+    event.preventDefault()
+    const name = normalizeRoomName(roomName)
+    if (!name) {
+      saved = undefined
+      message = m.room_name_invalid({ max: ROOM_NAME_MAX_LENGTH })
+      return
+    }
+    await run(async () => {
+      view = await renameRoom(roomId, name)
+      roomName = view.roomName
+      saved = 'name'
+    })
+  }
+
   async function changePassphrase(event: SubmitEvent) {
     event.preventDefault()
     const passphrase = normalizePassphrase(newPassphrase)
     if (!passphrase) {
-      saved = false
+      saved = undefined
       message = m.passphrase_rule({ min: PASSPHRASE_MIN_LENGTH })
       return
     }
     await run(async () => {
       view = await savePassphrase(roomId, passphrase)
       newPassphrase = ''
-      saved = true
+      saved = 'passphrase'
     })
   }
 
@@ -213,7 +230,7 @@
     event.preventDefault()
     const name = normalizeMemberName(memberName)
     if (!name) {
-      saved = false
+      saved = undefined
       message = m.invite_name_invalid({ max: MEMBER_NAME_MAX_LENGTH })
       return
     }
@@ -344,7 +361,7 @@
         </p>
         <button type='submit' data-testid='save-passphrase' disabled={phase !== 'ready'}>{m.passphrase_save()}</button>
       </form>
-      {#if saved}
+      {#if saved === 'passphrase'}
         <p class='done' role='status' data-testid='passphrase-saved'>{m.passphrase_saved()}</p>
       {/if}
     </section>
@@ -429,6 +446,21 @@
       {:else}
         <p data-testid='joining-state'>{m.joining_open_body()}</p>
         <button type='button' class='secondary' data-testid='pause-joining' disabled={phase !== 'ready'} onclick={() => update(() => setJoining(roomId, true))}>{m.joining_pause()}</button>
+      {/if}
+    </section>
+
+    <section>
+      <h2>{m.room_name_title()}</h2>
+      <form onsubmit={changeRoomName}>
+        <label>
+          <span>{m.base_create_name()}</span>
+          <input type='text' bind:value={roomName} data-testid='room-name-input' autocomplete='off' required />
+        </label>
+        <p class='note'>{m.room_name_note()}</p>
+        <button type='submit' class='secondary' data-testid='save-room-name' disabled={phase !== 'ready'}>{m.room_name_save()}</button>
+      </form>
+      {#if saved === 'name'}
+        <p class='done' role='status' data-testid='room-name-saved'>{m.room_name_saved()}</p>
       {/if}
     </section>
 

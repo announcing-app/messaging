@@ -438,6 +438,7 @@ export class Room extends DurableObject<Env> {
     return {
       t: 'hello',
       userId,
+      roomName: this.#sql.exec<{ name: string }>('SELECT name FROM room').one().name,
       rev: currentRev(this.#sql),
       reset: !changed,
       ...(changed
@@ -855,6 +856,20 @@ export class Room extends DurableObject<Env> {
       ? await hashToken(passToken)
       : undefined
     return this.#adminTransaction(hash, () => {})
+  }
+
+  async renameRoom(input: { passToken: string | undefined, name: string }): Promise<Result<AdminState>> {
+    let renamedBy: string | undefined
+    const result = await this.#asAdmin(input.passToken, (admin) => {
+      const changed = this.#sql.exec('UPDATE room SET name = ?1 WHERE name <> ?1 RETURNING id', input.name).toArray()
+      if (changed.length > 0)
+        renamedBy = admin.user_id
+    }, () => renamedBy === undefined
+      ? undefined
+      : { kind: 'renamed', target: renamedBy })
+    if (renamedBy !== undefined)
+      this.#broadcast({ t: 'room', name: input.name })
+    return result
   }
 
   async setPassphrase(input: { passToken: string | undefined, passphrase: string }): Promise<Result<AdminState>> {
@@ -1490,7 +1505,7 @@ export class Room extends DurableObject<Env> {
 
   #adminState(admin: PassRow, now: number): AdminState {
     expandCapacity(this.#sql, now)
-    const { passphrase } = this.#sql.exec<{ passphrase: string | null }>('SELECT passphrase FROM room').one()
+    const { name, passphrase } = this.#sql.exec<{ name: string, passphrase: string | null }>('SELECT name, passphrase FROM room').one()
     const members = this.#sql.exec<{
       id: string
       name: string | null
@@ -1515,6 +1530,7 @@ export class Room extends DurableObject<Env> {
     }))
     return {
       userId: admin.user_id,
+      roomName: name,
       passphrase,
       joiningPaused: this.#joiningPaused(),
       members,

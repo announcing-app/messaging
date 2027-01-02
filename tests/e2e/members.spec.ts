@@ -1,5 +1,6 @@
 import { expect, test } from './support/fixtures.ts'
 import { answerPassphrase, createRoom, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
+import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -192,6 +193,44 @@ test.describe('pausing entry', () => {
     await expect(admin.page.getByTestId('pause-joining')).toBeVisible()
     await openMember(admin.page, 'Taro')
     await expect(admin.page.getByTestId('member-state')).toContainText('Wrong passphrases so far: 0')
+  })
+})
+
+test.describe('the name of the room', () => {
+  test('is changed by an admin, on every screen and on the passkeys', async ({ device }) => {
+    const admin = await device()
+    const room = await openRoomWithPassphrase(admin, 'Luhcn', PASSPHRASE)
+    const guest = await device()
+    await join(guest, await inviteMember(admin.page, 'Hanako'), PASSPHRASE)
+    const away = await device({ authenticator: guest.authenticator })
+    await guest.page.getByTestId('open-settings').click()
+
+    await expect(admin.page.getByTestId('room-name-input')).toHaveValue('Luhcn')
+    await admin.page.getByTestId('room-name-input').fill(' ')
+    await admin.page.getByTestId('save-room-name').click()
+    await expect(admin.page.getByTestId('notice')).toContainText('up to 40 characters')
+    await admin.page.getByTestId('room-name-input').fill('Lunch')
+    await admin.page.getByTestId('save-room-name').click()
+    await expect(admin.page.getByTestId('room-name-saved')).toBeVisible()
+    expect(await horizontalOverflow(admin.page)).toBe(0)
+
+    await guest.page.getByTestId('settings-back').click()
+    for (const { page, authenticator } of [admin, guest]) {
+      await expect(page.getByTestId('room-name')).toHaveText('Lunch')
+      await expect(page).toHaveTitle(/Lunch$/)
+      await expect.poll(() => authenticator.credentials()).toMatchObject([
+        { userName: 'Lunch', userDisplayName: 'Lunch' },
+      ])
+    }
+    await expect(guest.page.getByTestId('system-message').last()).toHaveText('A member renamed this room.')
+
+    guest.authenticator.signalUserDetails(site.rpId, guest.authenticator.credentials()[0]!.userHandle, 'Luhcn', 'Luhcn')
+    await away.page.goto(room.url)
+    await away.page.getByTestId('enter-room').click()
+    await expect(away.page.getByTestId('room-name')).toHaveText('Lunch')
+    await expect.poll(() => away.authenticator.credentials()).toMatchObject([
+      { userName: 'Lunch' },
+    ])
   })
 })
 
