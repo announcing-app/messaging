@@ -29,6 +29,7 @@
     align-content: center;
     min-height: 100dvh;
     padding: 1.5rem;
+    padding-top: max(1.5rem, env(safe-area-inset-top));
     padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
   }
 
