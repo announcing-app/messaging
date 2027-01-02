@@ -15,6 +15,8 @@
 | 最初は誰に使わせるか | 受付を「コードのみ」にして始めると安全(`creation code`) |
 | 公開後の検証環境 | 続けるなら、別に登録したドメインが要る(パスキーがドメインに結びつくため)。続けないなら、`dev` への push は検査だけになる |
 | Cloudflare のプラン | 無料プランでも動く。全部の Room を合わせて 5GB まで。Room に書き込める行は、アカウント全体で 1 日 10 万行まで(メッセージ 1 件で 8 行と、読んだ人と通知した端末ごとに 1 行。5 人の Room なら、全部を合わせて 1 日 6,000 件ほど)。超えると翌日の朝 9 時(日本時間)まで全部の Room が止まる。2027-01-02 に、試験だけで実際に超えた。**検証環境を同じアカウントで続けると、試験が本番の枠を使ってしまう** |
+| GitHub の安全機能 | 2027-01-02 の時点で、すべてオフ。リポジトリの Settings → Advanced Security で、**Private vulnerability reporting**(脆弱性を非公開で知らせてもらう窓口)、**Dependabot alerts**(使っている部品の脆弱性の知らせ)、**Secret scanning** をオンにするとよい。どれも公開リポジトリでは無料 |
+| 検索に出すか | いまは全ページに「検索に載せない」の印がある(`index.html` の `noindex`)。Room は載せないままがよい。入口のページだけ載せたい場合は、直しが要る |
 
 ## 手順
 
@@ -25,7 +27,7 @@
 5. **反映する。** GitHub の Actions で「Deploy to production」を `main` から起動する。
 6. **運営の設定をする。** Turnstile のウィジェットを作ってキーを設定し、知らせる先と、規約のリンクを設定する。
 7. **確かめる。** 実際の端末で Room を作り、別の人を招待し、通知を受け取る。自動では確かめられないことの一覧は decisions.md「実機で未確認の点」。
-8. **片付ける(ユーザーが実行)。** `planning/` と `prf-test/` を消す。`CLAUDE.md` の「Environments」と「The project has not launched」の段落を、公開後の決まりに書き換える。
+8. **片付ける。** `planning/` と `prf-test/` を消す(ユーザーが実行)。`CLAUDE.md` の「Environments」と「The project has not launched」の段落を公開後の決まりに書き換え、`README.md` の「This project has not been released yet」の段落を消す(Claude に頼めばよい)。
 
 ## 公開したあとに変わること
 
