@@ -23,6 +23,15 @@ While working on one area, run only what it touches:
 - `pnpm e2e tests/e2e/<file>.spec.ts`, or `pnpm e2e -g "<title>"`.
 - `pnpm e2e --no-deps tests/e2e/service/<file>.spec.ts` for the tests that change the whole service. Without `--no-deps`, Playwright runs all other tests first.
 
+To run the end-to-end tests faster, build once and give each part a server of its own. Every part needs its own port and its own folders:
+
+```sh
+pnpm exec vite build --mode e2e
+E2E_BUILT=1 E2E_PORT=4173 pnpm e2e --no-deps --project=rooms --output test-results/rooms &
+E2E_BUILT=1 E2E_PORT=4181 PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/service pnpm e2e --no-deps --project=service --output test-results/service &
+wait
+```
+
 If Playwright reports a missing browser, run `pnpm e2e:install`. It downloads into `node_modules`, and is needed again after Playwright is upgraded.
 
 A change is verified only when `pnpm check` passes as a whole. Report a failure with its output. Do not describe a step as passing if it did not run.
