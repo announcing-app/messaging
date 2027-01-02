@@ -1,21 +1,7 @@
-import type { BrowserContext, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { asApp, asSafari } from './support/browsers.ts'
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, horizontalOverflow, openRoom } from './support/flows.ts'
-
-async function asSafari(context: BrowserContext, system: 'iOS' | 'macOS'): Promise<void> {
-  await context.addInitScript((mobile) => {
-    Object.defineProperty(navigator, 'standalone', { value: false })
-    Object.defineProperty(navigator, 'maxTouchPoints', {
-      value: mobile
-        ? 5
-        : 0,
-    })
-    if (mobile) {
-      for (const name of ['PushManager', 'Notification'])
-        Reflect.deleteProperty(window, name)
-    }
-  }, system === 'iOS')
-}
 
 function manifestLink(page: Page) {
   return page.locator('link[rel="manifest"]')
@@ -107,6 +93,22 @@ test.describe('adding a room to the home screen', () => {
     await mac.page.getByTestId('open-settings').click()
     await expect(mac.page.getByTestId('notifications')).toBeVisible()
     await expect(mac.page.getByTestId('home-screen')).toHaveCount(0)
+  })
+
+  test('is not explained inside another app, which has no such button', async ({ device }) => {
+    const phone = await device()
+    await asSafari(phone.context, 'iOS')
+    await openRoom(phone, 'Chat app')
+    await expect(phone.page.getByTestId('notification-offer')).toBeVisible()
+
+    await asApp(phone.context, 'line')
+    await phone.page.reload()
+    await expect(phone.page.getByTestId('chat-empty')).toBeVisible()
+    await phone.page.getByTestId('open-settings').click()
+    await expect(phone.page.getByTestId('notifications')).toHaveAttribute('data-state', 'unsupported')
+    await expect(phone.page.getByTestId('home-screen')).toHaveCount(0)
+    await phone.page.getByTestId('settings-back').click()
+    await expect(phone.page.getByTestId('notification-offer')).toHaveCount(0)
   })
 
   test('takes one button where the browser can do it', async ({ device }) => {

@@ -1,5 +1,7 @@
 import type { PushData, PushMessage } from '../shared/push.ts'
+import { deletionTime } from '../shared/lifetime.ts'
 import { announcementOf } from './lib/announcement.ts'
+import { deletionText } from './lib/deletion.ts'
 import { loadMasterKey } from './lib/keystore.ts'
 import { savePush } from './lib/push.ts'
 import { m } from './paraglide/messages.js'
@@ -36,6 +38,8 @@ function proposalOf(event: AnyPushEvent): Proposal {
 }
 
 async function opened(data: PushData): Promise<string | undefined> {
+  if (data.sender === null)
+    return deletionText(data.kind, deletionTime(data.kind, data.sentAt))
   const stored = await loadMasterKey()
   return stored && await announcementOf(stored.key, data)
 }

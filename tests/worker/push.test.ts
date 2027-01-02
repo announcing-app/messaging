@@ -28,6 +28,7 @@ import {
 
 const PREVIEW = 'v'.repeat(574)
 const MINUTE = 60 * 1000
+const HOUR = 60 * MINUTE
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -84,7 +85,10 @@ async function room(name = 'Lunch') {
     origin,
     inRoom,
     save,
-    alarm: () => runDurableObjectAlarm(stub),
+    alarm: async () => {
+      const at = await runInDurableObject(stub, (_, state) => state.storage.getAlarm())
+      return at !== null && at < Date.now() + HOUR && await runDurableObjectAlarm(stub)
+    },
     publicKey,
     subscribe: async (browser: Browser, fallback?: string) => {
       const subscription = await service.subscribe(await publicKey(browser))
@@ -134,6 +138,7 @@ describe('telling members about a message', () => {
             roomId,
             id: message.id,
             kind: 'text',
+            sentAt: message.sentAt,
             preview: PREVIEW,
             sender: { userId: member.userId, name: SEALED_NAME, displayName: null },
             unread: 3,
@@ -147,7 +152,7 @@ describe('telling members about a message', () => {
     await write(quiet.browser)
     await vi.waitFor(() => expect(service.received(own.endpoint)).toHaveLength(1))
     await vi.waitFor(() => expect(service.received(phone.endpoint)).toHaveLength(2))
-    expect(pushes(own.endpoint)[0]!.notification.data.sender.userId).toBe(quiet.userId)
+    expect(pushes(own.endpoint)[0]!.notification.data.sender!.userId).toBe(quiet.userId)
     await write(owner)
     await vi.waitFor(() => expect(service.received(own.endpoint)).toHaveLength(2))
     expect(pushes(own.endpoint)[1]!.notification.data.sender).toEqual({ userId: ownerId, name: null, displayName: null })

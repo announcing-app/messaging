@@ -2,13 +2,11 @@ import type { Page } from '@playwright/test'
 import type { Device, DeviceOptions } from './support/fixtures.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join as joinPath } from 'node:path'
-import process from 'node:process'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { fileOf, look, picture, sendPictures, withExif } from './support/pictures.ts'
 import { site } from './support/site.ts'
+import { storedFiles } from './support/state.ts'
 
 const PASSPHRASE = 'correct horse battery'
 const SIDES: [number, number][] = [
@@ -170,15 +168,13 @@ test.describe('images', () => {
     expect(sealed!.length).toBeLessThanOrEqual(1_000_000)
     expect(pieces(bytes).filter(piece => sealed!.includes(piece))).toEqual([])
     expect(pieces(bytes).filter(piece => uploads[0]!.includes(piece))).toEqual([])
-    expect(uploads[0]!.includes('WEBP')).toBe(false)
+    expect(bytes.includes('WEBPVP8')).toBe(true)
+    expect(uploads[0]!.includes('WEBPVP8')).toBe(false)
 
     test.skip(site.external, 'The files of a deployed environment cannot be read')
-    const stored = () => readdirSync(process.env.LOCAL_STATE_DIR!, { withFileTypes: true, recursive: true })
-      .filter(entry => entry.isFile())
-      .map(entry => readFileSync(joinPath(entry.parentPath, entry.name)))
-    const found = (data: Buffer) => {
-      const files = stored()
-      return pieces(data).filter(piece => files.some(file => file.includes(piece))).length
+    const found = (image: Buffer) => {
+      const files = storedFiles()
+      return pieces(image).filter(piece => files.some(({ data }) => data.includes(piece))).length
     }
     await expect.poll(() => found(sealed!)).toBeGreaterThan(4)
     expect(found(bytes)).toBe(0)
@@ -432,9 +428,7 @@ test.describe('storage', () => {
 test.describe('Japanese', () => {
   test('images are shown in Japanese', async ({ device }) => {
     const { page } = await device({ locale: 'ja-JP' })
-    await page.goto(site.base)
-    await page.getByLabel('Room 名').fill('写真')
-    await page.getByTestId('create-room').click()
+    await createRoom(page, '写真')
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('choose-images')).toHaveAccessibleName('画像を送る')
     await expect(page.getByTestId('open-images')).toHaveAccessibleName('画像')

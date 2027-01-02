@@ -1,4 +1,4 @@
-import type { ContentKind } from './chat.ts'
+import type { ContentKind, DeletionNotice } from './chat.ts'
 
 export const PUSH_ENDPOINT_MAX_LENGTH = 2048
 export const PUSH_P256DH_PATTERN = /^B[\w-]{86}$/
@@ -18,9 +18,14 @@ export interface SavePushRequest {
   fallback: string
 }
 
-export interface PushData {
+interface PushSubject {
   roomId: string
   id: string
+  sentAt: number
+  unread: number
+}
+
+export interface ContentPush extends PushSubject {
   kind: ContentKind
   preview: string | null
   sender: {
@@ -28,8 +33,15 @@ export interface PushData {
     name: string | null
     displayName: string | null
   }
-  unread: number
 }
+
+export interface DeletionPush extends PushSubject {
+  kind: DeletionNotice
+  preview: null
+  sender: null
+}
+
+export type PushData = ContentPush | DeletionPush
 
 export interface PushMessage {
   web_push: 8030

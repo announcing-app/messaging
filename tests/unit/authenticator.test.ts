@@ -172,6 +172,29 @@ describe('soft authenticator', () => {
     expect(stubborn.signals).toEqual([stays.id])
   })
 
+  it('removes the credentials of a user that are no longer accepted', async () => {
+    const authenticator = new SoftAuthenticator()
+    const other = await authenticator.create(origin, creation('dXNlci0x'))
+    const member = await authenticator.create(origin, creation('dXNlci0y'))
+    authenticator.signalAllAccepted('other.localhost', 'dXNlci0y', [])
+    authenticator.signalAllAccepted(rpId, 'dXNlci0y', [member.id])
+    expect(authenticator.credentials()).toHaveLength(2)
+    authenticator.signalAllAccepted(rpId, 'dXNlci0y', [])
+    expect(authenticator.credentials().map(credential => credential.id)).toEqual([other.id])
+    expect(authenticator.signals).toEqual([member.id])
+  })
+
+  it('takes a new name for the credentials of a user', async () => {
+    const authenticator = new SoftAuthenticator()
+    await authenticator.create(origin, creation('dXNlci0x'))
+    await authenticator.create(origin, creation('dXNlci0y'))
+    authenticator.signalUserDetails('other.localhost', 'dXNlci0y', 'Elsewhere', 'Elsewhere')
+    authenticator.signalUserDetails(rpId, 'dXNlci0y', 'Lunch', 'Lunch club')
+    const [first, second] = authenticator.credentials()
+    expect(first!.userName).not.toBe('Lunch')
+    expect(second).toMatchObject({ userName: 'Lunch', userDisplayName: 'Lunch club' })
+  })
+
   it('fails once when the user cancels', async () => {
     const authenticator = new SoftAuthenticator()
     authenticator.failNext()

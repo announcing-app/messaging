@@ -204,6 +204,17 @@ const notifications: Migration = (sql) => {
   `)
 }
 
+const lifetime: Migration = (sql) => {
+  sql.exec('ALTER TABLE users ADD COLUMN wrote_at INTEGER')
+  sql.exec('UPDATE users SET wrote_at = (SELECT MIN(sent_at) FROM messages WHERE sender = users.id)')
+  sql.exec('ALTER TABLE room ADD COLUMN capacity_fixed INTEGER NOT NULL DEFAULT 0 CHECK (capacity_fixed IN (0, 1))')
+  sql.exec('ALTER TABLE room ADD COLUMN closed_at INTEGER')
+}
+
+const alias: Migration = (sql) => {
+  sql.exec('ALTER TABLE room ADD COLUMN alias TEXT')
+}
+
 export const ROOM_MIGRATIONS: readonly Migration[] = [
   initial,
   members,
@@ -215,10 +226,16 @@ export const ROOM_MIGRATIONS: readonly Migration[] = [
   profiles,
   images,
   notifications,
+  lifetime,
+  alias,
 ]
 
+export function schemaVersion(storage: DurableObjectStorage): number {
+  return storage.kv.get<number>('schema_version') ?? 0
+}
+
 export function migrate(storage: DurableObjectStorage, migrations: readonly Migration[] = ROOM_MIGRATIONS): number {
-  const current = storage.kv.get<number>('schema_version') ?? 0
+  const current = schemaVersion(storage)
   if (current > migrations.length)
     throw new Error(`Room schema version ${current} is newer than this code (${migrations.length})`)
   if (current === migrations.length)

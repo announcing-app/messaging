@@ -397,7 +397,7 @@ describe('the storage of a room', () => {
     expect((await send(owner, image)).status).toBe(200)
     expect(await used()).toBe(88 + 21884 + 2424)
     expect(await recount()).toBe(88 + 21884 + 2424)
-    expect((await adminState(owner, roomId)).body.storage).toEqual({ used: 88 + 21884 + 2424, capacity: 50_000_000 })
+    expect((await adminState(owner, roomId)).body.storage).toEqual({ used: 88 + 21884 + 2424, capacity: 50_000_000, expands: true })
 
     expect((await remove(owner, [id, image.id])).status).toBe(200)
     expect((await member.browser.post(profile, { icon: null })).status).toBe(200)
@@ -468,6 +468,7 @@ describe('the storage of a room', () => {
   it('is counted for a room made before images', async () => {
     const stub = exports.Room.getByName('migrate9')
     await runInDurableObject(stub, (_, state) => {
+      migrate(state.storage)
       const { sql } = state.storage
       for (const name of [
         'messages_inserted',
@@ -485,7 +486,7 @@ describe('the storage of a room', () => {
       sql.exec(`INSERT INTO users (id, admin, created_at, position, icon) VALUES ('u', 1, 1, 1, 'icon')`)
       sql.exec(`INSERT INTO messages (id, sender, kind, body, sent_at, rev, reactions) VALUES ('a', 'u', 'text', 'body!', 1, 1, NULL), ('b', 'u', 'text', 'body', 1, 2, '[]')`)
       expect(migrate(state.storage, ROOM_MIGRATIONS.slice(0, 9))).toBe(9)
-      expect(storageUse(sql)).toEqual({ used: 15, capacity: 50_000_000 })
+      expect(storageUse(sql)).toEqual({ used: 15, capacity: 50_000_000, expands: true })
       expect(recountStorage(sql)).toBe(15)
       state.storage.kv.put('schema_version', ROOM_MIGRATIONS.length)
     })

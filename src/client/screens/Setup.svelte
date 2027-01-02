@@ -3,6 +3,7 @@
   import type { Prepared } from '../lib/entry.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onMount } from 'svelte'
+  import { NOTICE_PERIOD, QUIET_PERIOD } from '../../shared/lifetime.ts'
   import { ApiError } from '../lib/api.ts'
   import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
@@ -17,6 +18,8 @@
   } = $props()
 
   type Phase = 'loading' | 'ready' | 'working' | 'confirm' | 'unavailable'
+
+  const UNJOINED_DAYS = (QUIET_PERIOD.unjoined + NOTICE_PERIOD.unjoined) / (24 * 60 * 60 * 1000)
 
   const available = passkeysAvailable()
   let phase = $state<Phase>('loading')
@@ -140,6 +143,7 @@
     {:else}
       <p>{m.setup_body()}</p>
       <p>{m.setup_warning()}</p>
+      <p>{m.setup_unjoined({ days: UNJOINED_DAYS })}</p>
     {/if}
     {#if !available}
       <Notice>{m.error_passkeys_missing()}</Notice>

@@ -1,7 +1,7 @@
 <script lang='ts'>
   import type { Snippet } from 'svelte'
   import type { AuthOptionsResponse, RoomSession } from '../../shared/api.ts'
-  import type { ChatMember, ChatMessage, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
+  import type { ChatMember, ChatMessage, CloseReason, DeletionNotice, MessageKind, ServerFrame, SystemKind } from '../../shared/chat.ts'
   import type { ImageInfo } from '../crypto/image.ts'
   import type { Prepared } from '../lib/entry.ts'
   import type { Picture, SealedImage } from '../lib/images.ts'
@@ -11,13 +11,15 @@
   import { onMount, tick, untrack } from 'svelte'
   import { SvelteMap } from 'svelte/reactivity'
   import { randomToken } from '../../shared/base64url.ts'
-  import { isContent, MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
+  import { isContent, isDeletionNotice, MESSAGE_TEXT_MAX_LENGTH } from '../../shared/chat.ts'
+  import { deletionTime } from '../../shared/lifetime.ts'
   import { openImageInfo } from '../crypto/image.ts'
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { sealPreview } from '../crypto/preview.ts'
   import { openIcon } from '../crypto/profile.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
   import { ApiError, errorCode } from '../lib/api.ts'
+  import { deletionText } from '../lib/deletion.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { imageLabel } from '../lib/format.ts'
   import { prepareImage, sealPrepared, sendImage } from '../lib/images.ts'
@@ -37,7 +39,7 @@
   import Thumbnail from './Thumbnail.svelte'
   import Viewer from './Viewer.svelte'
 
-  const { roomId, session, thumbnails, hidden, offer, onSettings, onImages, onAdmin, onRole, onMembers, onImageArrived, onImageRemoved, onEnded }: {
+  const { roomId, session, thumbnails, hidden, offer, onSettings, onImages, onAdmin, onRole, onRoomName, onMembers, onImageArrived, onImageRemoved, onEnded }: {
     roomId: string
     session: RoomSession
     thumbnails: Thumbnails
@@ -47,10 +49,11 @@
     onImages: () => void
     onAdmin: () => void
     onRole: (admin: boolean) => void
+    onRoomName: (name: string) => void
     onMembers: () => void
     onImageArrived: () => void
     onImageRemoved: (id: string) => void
-    onEnded: () => void
+    onEnded: (reason: CloseReason) => void
   } = $props()
 
   type Problem = 'refused' | 'offline' | 'storage_full' | 'unusable'
@@ -130,12 +133,13 @@
     '\u{1F64F}',
   ]
 
-  const SYSTEM_TEXT: Record<SystemKind, (input: { name: string }) => string> = {
+  const SYSTEM_TEXT: Record<Exclude<SystemKind, DeletionNotice>, (input: { name: string }) => string> = {
     joined: m.chat_system_joined,
     left: m.chat_system_left,
     suspended: m.chat_system_suspended,
     admin_added: m.chat_system_admin_added,
     admin_removed: m.chat_system_admin_removed,
+    renamed: m.chat_system_renamed,
   }
 
   const PROBLEM_TEXT: Record<Problem, () => string> = {
@@ -214,6 +218,14 @@
     return groups
   }
 
+  function systemText(kind: SystemKind, target: string | null | undefined, at: number): string | undefined {
+    if (isDeletionNotice(kind))
+      return deletionText(kind, deletionTime(kind, at))
+    return Object.hasOwn(SYSTEM_TEXT, kind)
+      ? SYSTEM_TEXT[kind]({ name: (target && names.get(target)) || m.chat_a_member() })
+      : undefined
+  }
+
   function rowImage(id: string, sender: string, at: number, info: ImageInfo | undefined): RowImage {
     return {
       picture: info && { id, sender, type: info.type },
@@ -265,17 +277,10 @@
         })
       }
       if (entry.kind !== undefined && !isContent(entry.kind)) {
-        const text = Object.hasOwn(SYSTEM_TEXT, entry.kind)
-          ? SYSTEM_TEXT[entry.kind]
-          : undefined
+        const text = systemText(entry.kind, entry.target, entry.at)
         previous = undefined
-        if (text) {
-          result.push({
-            kind: 'system',
-            key: entry.id,
-            text: text({ name: (entry.target && names.get(entry.target)) || m.chat_a_member() }),
-          })
-        }
+        if (text)
+          result.push({ kind: 'system', key: entry.id, text })
         return
       }
       const member = entry.sender === null
@@ -505,6 +510,7 @@
       if (frame.reset || frame.messages.some(message => message.kind === 'image'))
         onImageArrived()
       showRole(frame.members)
+      onRoomName(frame.roomName)
       await tick()
       const marker = fresh
         ? list?.querySelector('[data-unread]')
@@ -516,6 +522,8 @@
       settle()
       return
     }
+    if (frame.t === 'room')
+      onRoomName(frame.name)
     if (!timeline)
       return
     if (frame.t === 'message') {
@@ -836,15 +844,13 @@
         return
       key = stored.key
       connection = openConnection({
+        roomId,
         rev: () => timeline?.rev ?? 0,
         onFrame: (frame) => {
           queue = queue.then(() => handle(frame)).catch((error: unknown) => console.error(error))
         },
-        onState: (state) => {
-          link = state
-          if (state === 'ended')
-            onEnded()
-        },
+        onState: state => link = state,
+        onEnded,
       })
     })
     viewport?.addEventListener('resize', fit)

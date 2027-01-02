@@ -1,18 +1,36 @@
 <script lang='ts'>
-  import type { CreateRoomRequest, CreateRoomResponse } from '../../shared/api.ts'
+  import type { ApiErrorCode, CreateRoomRequest, CreateRoomResponse, CreationTerms } from '../../shared/api.ts'
   import type { RoomLocation } from '../../shared/location.ts'
+  import type { Challenge } from '../lib/turnstile.ts'
   import { untrack } from 'svelte'
   import { normalizeRoomName, ROOM_NAME_MAX_LENGTH } from '../../shared/api.ts'
   import { LOCATIONS } from '../../shared/location.ts'
-  import { post } from '../lib/api.ts'
+  import { errorCode, post } from '../lib/api.ts'
   import { findRoom } from '../lib/entry.ts'
   import { passkeyNotice } from '../lib/notices.ts'
   import { passkeysAvailable } from '../lib/passkey.ts'
+  import { showChallenge } from '../lib/turnstile.ts'
   import { m } from '../paraglide/messages.js'
-  import { roomUrl } from '../site.ts'
+  import { fetchSite, roomUrl } from '../site.ts'
   import Notice from './Notice.svelte'
 
-  const props: { location: RoomLocation } = $props()
+  const props: { location: RoomLocation, terms: CreationTerms } = $props()
+
+  const CODE_PREFIX = '#code='
+
+  function codeInLink(): string | undefined {
+    return location.hash.startsWith(CODE_PREFIX)
+      ? location.hash.slice(CODE_PREFIX.length)
+      : undefined
+  }
+
+  const REFUSALS: Partial<Record<ApiErrorCode, () => string>> = {
+    code_required: m.base_create_code_note,
+    code_invalid: m.base_create_code_invalid,
+    challenge_failed: m.base_create_challenge_failed,
+    address_limit: m.base_create_address_limit,
+    day_limit: m.base_create_day_limit,
+  }
 
   const LOCATION_NAMES: Record<RoomLocation, () => string> = {
     apac: m.location_apac,
@@ -32,18 +50,56 @@
   let busy = $state(false)
   let openMessage = $state<string>()
   let createMessage = $state<string>()
+  let terms = $state.raw(untrack(() => props.terms))
+  let code = $state(codeInLink() ?? '')
+  let challengeBox = $state<HTMLElement>()
+  let challengeMissing = $state(false)
+  let token = $state<string>()
+  let challenge: Challenge | undefined
   const validName = $derived(normalizeRoomName(name))
+  const givenCode = $derived(code.trim())
+  const siteKey = $derived(terms.code || givenCode
+    ? null
+    : terms.challenge)
+  const admitted = $derived(terms.code
+    ? givenCode !== ''
+    : siteKey === null || token !== undefined)
+
+  $effect(() => {
+    const box = challengeBox
+    const key = siteKey
+    if (!box || !key)
+      return
+    let gone = false
+    showChallenge(box, key, value => token = value).then((shown) => {
+      if (gone)
+        shown.remove()
+      else
+        challenge = shown
+    }).catch((error: unknown) => {
+      console.error(error)
+      challengeMissing = true
+    })
+    return () => {
+      gone = true
+      challenge?.remove()
+      challenge = undefined
+      token = undefined
+    }
+  })
 
   async function open() {
     openMessage = undefined
     busy = true
     try {
-      const roomId = await findRoom(location.hostname)
-      if (roomId) {
-        location.assign(roomUrl(roomId, location.hostname))
+      const room = await findRoom(location.hostname)
+      if (room.kind === 'found') {
+        location.assign(room.origin)
         return
       }
-      openMessage = m.base_open_failed()
+      openMessage = room.kind === 'deleted'
+        ? m.base_open_deleted()
+        : m.base_open_failed()
     }
     catch (error) {
       openMessage = passkeyNotice(error, m.base_open_failed())
@@ -53,19 +109,39 @@
 
   async function create(event: SubmitEvent) {
     event.preventDefault()
-    if (!validName)
+    if (!validName || !admitted)
       return
     createMessage = undefined
     busy = true
     try {
-      const body: CreateRoomRequest = { name: validName, location: region }
+      const body: CreateRoomRequest = {
+        name: validName,
+        location: region,
+        code: givenCode || undefined,
+        challenge: token,
+      }
       const room = await post<CreateRoomResponse>('/api/rooms', body)
       location.assign(`${roomUrl(room.roomId, location.hostname)}#setup=${room.setupToken}`)
     }
-    catch {
-      createMessage = m.base_create_failed()
+    catch (error) {
+      const refusal = errorCode(error)
+      createMessage = (refusal && REFUSALS[refusal]?.()) ?? m.base_create_failed()
+      if (refusal === 'code_invalid' && !terms.code)
+        code = ''
+      if (refusal === 'code_required' || refusal === 'challenge_failed')
+        await refreshTerms()
+      challenge?.reset()
       busy = false
     }
+  }
+
+  async function refreshTerms() {
+    try {
+      const site = await fetchSite()
+      if (site.kind === 'base')
+        terms = site.creation
+    }
+    catch {}
   }
 
   function restored(event: PageTransitionEvent) {
@@ -74,7 +150,7 @@
   }
 </script>
 
-<svelte:window onpageshow={restored} />
+<svelte:window onpageshow={restored} onhashchange={() => code = codeInLink() ?? code} />
 
 <div class='screen' data-testid='base'>
   <header>
@@ -115,10 +191,29 @@
         {/each}
       </select>
       <p class='note'>{m.base_create_location_note()}</p>
-      {#if createMessage}
+      {#if terms.code}
+        <label for='creation-code'>{m.base_create_code()}</label>
+        <input
+          id='creation-code'
+          type='text'
+          autocomplete='off'
+          autocapitalize='off'
+          autocorrect='off'
+          spellcheck='false'
+          data-testid='creation-code'
+          bind:value={code}
+        />
+        <p class='note'>{m.base_create_code_note()}</p>
+      {/if}
+      {#if siteKey}
+        <div class='challenge' data-testid='challenge' bind:this={challengeBox}></div>
+      {/if}
+      {#if siteKey && challengeMissing}
+        <Notice>{m.base_create_challenge_missing()}</Notice>
+      {:else if createMessage}
         <Notice>{createMessage}</Notice>
       {/if}
-      <button type='submit' data-testid='create-room' disabled={busy || !available || !validName}>{m.base_create_button()}</button>
+      <button type='submit' data-testid='create-room' disabled={busy || !available || !validName || !admitted}>{m.base_create_button()}</button>
     </form>
   </section>
 </div>

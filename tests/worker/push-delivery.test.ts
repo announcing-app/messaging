@@ -26,6 +26,7 @@ function pushMessage(body = 'New message'): PushMessage {
         roomId: 'k7m2p9xq',
         id: randomToken(16),
         kind: 'text',
+        sentAt: 0,
         preview: null,
         sender: {
           userId: randomToken(16),

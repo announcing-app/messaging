@@ -1,8 +1,9 @@
 import process from 'node:process'
 import { bindings, defineConfig, exports, triggers } from 'cf/config'
-import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST } from './src/shared/local.ts'
+import { LOCAL_BASE_DOMAIN, LOCAL_DATABASE_ID, LOCAL_PUSH_HOST, LOCAL_TURNSTILE_URL } from './src/shared/local.ts'
 import * as entrypoint from './src/worker/index.ts' with { type: 'cf-worker' }
 
+const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
 const PUSH_HOSTS = [
   'fcm.googleapis.com',
   '*.push.apple.com',
@@ -43,6 +44,7 @@ export default defineConfig(({ mode }) => {
       triggers: deployed
         ? [
             triggers.fetch({ pattern: `*.${baseDomain}/*`, zone: process.env.ZONE_NAME ?? baseDomain }),
+            triggers.scheduled({ schedule: '5 0 * * *' }),
           ]
         : [],
       workersDev: false,
@@ -56,6 +58,9 @@ export default defineConfig(({ mode }) => {
         PUSH_HOSTS: bindings.text((deployed
           ? PUSH_HOSTS
           : [...PUSH_HOSTS, LOCAL_PUSH_HOST]).join(' ')),
+        TURNSTILE_VERIFY_URL: bindings.text(mode === 'e2e'
+          ? LOCAL_TURNSTILE_URL
+          : TURNSTILE_VERIFY_URL),
       },
       exports: {
         Room: exports.durableObject({ storage: 'sqlite' }),

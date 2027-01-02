@@ -8,6 +8,10 @@ export async function fetchSite(): Promise<SiteResponse> {
   return await response.json() as SiteResponse
 }
 
+export function samePage(origin: string): string {
+  return `${origin}${location.pathname}${location.search}${location.hash}`
+}
+
 export function roomUrl(roomId: string, baseDomain: string): string {
   const port = location.port
     ? `:${location.port}`

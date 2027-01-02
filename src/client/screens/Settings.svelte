@@ -210,7 +210,7 @@
     </section>
   {/if}
 
-  <Leave {roomId} {onLeft} />
+  <Leave {roomId} {userId} {onLeft} />
 </div>
 
 <style>
