@@ -1,6 +1,6 @@
 import { m } from '../paraglide/messages.js'
 import serviceWorker from '../sw.ts?worker&url'
-import { ApiError } from './api.ts'
+import { refusedForGood } from './api.ts'
 import { embeddedWayOut } from './embedded.ts'
 import { removePush, savePush } from './push.ts'
 
@@ -52,7 +52,7 @@ async function register(): Promise<ServiceWorkerRegistration> {
 }
 
 function isLasting(error: unknown): boolean {
-  return error instanceof DOMException || (error instanceof ApiError && error.status < 500)
+  return error instanceof DOMException || refusedForGood(error)
 }
 
 export function offerDeclined(): boolean {

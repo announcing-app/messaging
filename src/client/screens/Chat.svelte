@@ -18,7 +18,7 @@
   import { normalizeMessageText, openMessage, sealMessage, textLength } from '../crypto/message.ts'
   import { sealPreview } from '../crypto/preview.ts'
   import { openReaction, sealReaction } from '../crypto/reaction.ts'
-  import { errorCode, wasRefused } from '../lib/api.ts'
+  import { errorCode, refusedForGood } from '../lib/api.ts'
   import { deletionText } from '../lib/deletion.ts'
   import { confirmPasskey, isFresh, prepareEntry } from '../lib/entry.ts'
   import { imageLabel } from '../lib/format.ts'
@@ -755,11 +755,10 @@
       change(id, { stored: true })
     }
     catch (error) {
-      const code = errorCode(error)
       change(id, {
-        problem: code === 'storage_full'
+        problem: errorCode(error) === 'storage_full'
           ? 'storage_full'
-          : wasRefused(error) && code !== 'slow_down'
+          : refusedForGood(error)
           ? 'refused'
           : 'offline',
       })

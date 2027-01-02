@@ -110,6 +110,15 @@ test.describe('notifications', () => {
     await expect(offer).toHaveCount(0)
 
     await admin.page.route('**/api/room/push', route => route.fulfill({
+      status: 429,
+      json: { error: 'slow_down' },
+    }))
+    await admin.page.reload()
+    await admin.page.getByTestId('open-settings').click()
+    await expect(admin.page.getByTestId('notifications')).toHaveAttribute('data-state', 'on')
+    await admin.page.unroute('**/api/room/push')
+
+    await admin.page.route('**/api/room/push', route => route.fulfill({
       status: 400,
       json: { error: 'bad_request' },
     }))

@@ -54,6 +54,10 @@ export function wasRefused(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status < 500
 }
 
+export function refusedForGood(error: unknown): boolean {
+  return wasRefused(error) && error.code !== 'slow_down'
+}
+
 export function errorCode(error: unknown): ApiErrorCode | undefined {
   return error instanceof ApiError
     ? error.code
