@@ -1,7 +1,7 @@
 import { MASTER_KEY_VERSION, MEMBER_NAME_MAX_LENGTH, PASSPHRASE_MAX_LENGTH } from '../../shared/api.ts'
 import { fromBase64Url, randomBytes, toBase64Url, utf8 } from '../../shared/base64url.ts'
 
-export type SealPurpose = 'username' | 'passphrase' | 'message' | 'reaction' | 'display-name' | 'icon'
+export type SealPurpose = 'username' | 'passphrase' | 'message' | 'reaction' | 'display-name' | 'icon' | 'image' | 'thumbnail'
 
 export interface SealContext {
   purpose: SealPurpose
@@ -42,7 +42,7 @@ function associatedData(context: SealContext, keyVersion: number): Uint8Array<Ar
   return utf8(`messaging/v1/data|${keyVersion}|${context.purpose}|${context.roomId}|${context.id}`)
 }
 
-export async function seal(master: CryptoKey, context: SealContext, plaintext: Uint8Array<ArrayBuffer>): Promise<string> {
+export async function sealBytes(master: CryptoKey, context: SealContext, plaintext: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const iv = randomBytes(IV_LENGTH)
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
     {
@@ -57,11 +57,10 @@ export async function seal(master: CryptoKey, context: SealContext, plaintext: U
   data[0] = MASTER_KEY_VERSION
   data.set(iv, 1)
   data.set(ciphertext, HEADER_LENGTH)
-  return toBase64Url(data)
+  return data
 }
 
-export async function unseal(master: CryptoKey, context: SealContext, sealed: string): Promise<Uint8Array<ArrayBuffer>> {
-  const data = fromBase64Url(sealed)
+export async function unsealBytes(master: CryptoKey, context: SealContext, data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   if (data[0] !== MASTER_KEY_VERSION)
     throw new TypeError('Unsupported key version')
   return new Uint8Array(await crypto.subtle.decrypt(
@@ -73,6 +72,14 @@ export async function unseal(master: CryptoKey, context: SealContext, sealed: st
     await dataKey(master, context),
     data.subarray(HEADER_LENGTH),
   ))
+}
+
+export async function seal(master: CryptoKey, context: SealContext, plaintext: Uint8Array<ArrayBuffer>): Promise<string> {
+  return toBase64Url(await sealBytes(master, context, plaintext))
+}
+
+export async function unseal(master: CryptoKey, context: SealContext, sealed: string): Promise<Uint8Array<ArrayBuffer>> {
+  return await unsealBytes(master, context, fromBase64Url(sealed))
 }
 
 export function pad(bytes: Uint8Array<ArrayBuffer>, size: number): Uint8Array<ArrayBuffer> {

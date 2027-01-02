@@ -2,24 +2,10 @@ import type { Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
 import { expect, test } from './support/fixtures.ts'
 import { backToChat, horizontalOverflow, inviteMember, join, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
+import { picture } from './support/pictures.ts'
 import { site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
-
-async function picture(page: Page): Promise<Buffer> {
-  const encoded = await page.evaluate(() => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 400
-    canvas.height = 200
-    const context = canvas.getContext('2d')!
-    context.fillStyle = '#ff0000'
-    context.fillRect(0, 0, 200, 200)
-    context.fillStyle = '#0000ff'
-    context.fillRect(200, 0, 200, 200)
-    return canvas.toDataURL('image/png').split(',')[1]!
-  })
-  return Buffer.from(encoded, 'base64')
-}
 
 async function pixels(page: Page) {
   return await page.locator('img[data-testid="avatar"]').first().evaluate(async (image: HTMLImageElement) => {
@@ -97,11 +83,7 @@ test.describe('profile', () => {
     await expect(admin.page.getByTestId('avatar')).toHaveText('Y')
     await expect(admin.page.getByTestId('system-message')).toHaveText('Yamada Hanako joined.')
 
-    await member.page.getByTestId('picture-input').setInputFiles({
-      name: 'me.png',
-      mimeType: 'image/png',
-      buffer: await picture(member.page),
-    })
+    await member.page.getByTestId('picture-input').setInputFiles(await picture(member.page))
     await expect(member.page.getByTestId('profile-saved')).toHaveText('Saved.')
     await expect(member.page.getByTestId('remove-picture')).toBeVisible()
     await expect(profile.locator('img[data-testid="avatar"]')).toBeVisible()
@@ -187,11 +169,7 @@ test.describe('Japanese', () => {
     await page.getByTestId('display-name').fill('はなこ')
     await page.getByTestId('save-display-name').click()
     await expect(page.getByTestId('profile-saved')).toHaveText('保存しました。')
-    await page.getByTestId('picture-input').setInputFiles({
-      name: 'me.png',
-      mimeType: 'image/png',
-      buffer: await picture(page),
-    })
+    await page.getByTestId('picture-input').setInputFiles(await picture(page))
     await expect(page.getByTestId('remove-picture')).toHaveText('画像を削除')
     expect(await horizontalOverflow(page)).toBe(0)
   })
