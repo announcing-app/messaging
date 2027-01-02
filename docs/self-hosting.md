@@ -60,7 +60,10 @@ The workflow **Deploy to production** builds and deploys the branch `main`. It r
 3. Add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to that environment, and the variable `PRODUCTION_BASE_DOMAIN` to the repository. The variable `D1_LOCATION_HINT` is optional.
 4. Start the workflow from the **Actions** tab.
 
-A push to the branch `dev` can deploy to a second installation and run the end-to-end tests against it. That needs an environment `staging` with the same two secrets, and the variable `STAGING_BASE_DOMAIN` in the repository. Use a separate domain for it, never a subdomain of the real one.
+A push to the branch `dev` can deploy to a second installation and run some of the end-to-end tests against it. That needs an environment `staging` with two secrets of the same names, and the variable `STAGING_BASE_DOMAIN` in the repository.
+
+- Use a separate domain for it, never a subdomain of the real one.
+- Use a separate Cloudflare account. The permissions of a token apply to all Workers and databases of an account, so the token of the staging environment could otherwise replace the real service.
 
 ## Update
 
@@ -68,7 +71,7 @@ Get the new version, run `pnpm install`, and run the three commands from [above]
 
 ## What it costs
 
-On the free plan, the service stops answering when a daily limit is reached, and goes on at midnight UTC. Nothing is lost. On the paid plan, usage beyond what is included is billed. Rooms sleep while nobody does anything in them, also when they are open on a screen, so most of the cost is storage. Cloudflare can set a [spending limit for Durable Objects](https://developers.cloudflare.com/durable-objects/platform/spend-management/). The prices are listed for [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/).
+On the free plan, the service stops answering when a daily limit is reached, and goes on at midnight UTC. Nothing is lost. On the paid plan, usage beyond what is included is billed. Rooms sleep while nobody does anything in them, also when they are open on a screen, so most of the cost is storage. A message writes about ten rows to the database of its room, and the free plan allows 100,000 a day for all rooms together. Cloudflare can set a [spending limit for Durable Objects](https://developers.cloudflare.com/durable-objects/platform/spend-management/). The prices are listed for [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/).
 
 ## Variations
 

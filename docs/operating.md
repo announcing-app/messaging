@@ -62,6 +62,12 @@ The addresses have to be on another domain than the service, because every subdo
 
 **A change of address signs everybody out.** All members enter again with their passkeys, add the room to the home screen again and turn notifications on again. So it is best done right after a room was created. The old address leads to the new one, and invitations keep working. After an address was removed, invitations that were made with it do not work any more.
 
+### Limits that cannot be changed
+
+- One network can send 3,000 requests a minute.
+- One member can do about 200 things at once, such as sending or reacting, and then one a second. After that they are disconnected for a moment.
+- A message counts 200 bytes in addition to its content, and keeps counting after it was deleted. So a room cannot be filled with an unlimited number of messages.
+
 ### What happens by itself
 
 - A room starts with 50 MB. It grows to 500 MB once it is seven days old and at least two people have written in it.

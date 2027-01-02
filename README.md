@@ -2,6 +2,8 @@
 
 A group chat for families, clubs and other small groups. It runs in the browser, on a server that you can run yourself, and the server cannot read what is written.
 
+<img src="docs/images/room.png" width="320" alt="A room called Hiking club, with messages, a picture and reactions">
+
 This project has not been released yet. Until then, data may be lost with any update.
 
 ## What it does

@@ -22,6 +22,7 @@ A group chat that runs entirely in the browser. Each room lives on its own subdo
 | `public` | Files served as they are: icons (rendered by `scripts/render-icons.mjs`) and `recover.js` |
 | `migrations` | D1 migrations. Append only once a migration has been pushed |
 | `scripts` | Command line tools, run by Node. `operator.ts` is the one for operators |
+| `docs` | Guides for the people who run the service, and what it protects. Keep them true when the behaviour changes |
 | `tests/unit` | Vitest in Node |
 | `tests/worker` | Vitest inside the Workers runtime |
 | `tests/e2e` | Playwright. `tests/e2e/service` holds the tests that change the whole service |
@@ -62,7 +63,10 @@ The `verify` skill explains how to read failures.
 ## Directory and operators
 
 - A room is reached at its permanent name (the random subdomain, which is also its identifier in keys and passkeys) or at one `alias`. Exactly one of the two is its address. The other answers `/api/site` with `moved`, and the page goes on to the address. The cookie, the key and the service worker belong to the address, so a change of address ends every entry pass.
-- An address can be given to another room while a page is open. Every request of a page therefore names its room (the header `X-Room`, and `room` in the address of the socket), the Worker answers `moved` when the address leads elsewhere, and the page loads again. Only the `Room` object itself says that a room was deleted, because the page then asks the browser to discard the passkeys.
+- An address can be given to another room while a page is open, and somebody else can sign in to the same browser in another tab. Every request of a page therefore names its room and its member (the headers `X-Room` and `X-Member`, and `room` and `member` in the address of the socket). When either does not match, the answer is `moved` and the page loads again. Only the `Room` object itself says that a room was deleted, because the page then asks the browser to discard the passkeys.
+- The Worker hashes the entry pass and hands the `Room` object a `PassClaim`. Routes for members go through `forMembers`, which answers a request without a pass before any object is woken. A connection that is refused is accepted and closed by the Worker, never by the object: an accepted socket that does not hibernate would keep the room awake.
+- An answer that leads to another address contains only its first part (`label`). The browser checks it and builds the address itself (`src/client/site.ts`).
+- `recallEntry` remembers what the directory said for five seconds. `/api/site` always asks the database.
 - The object of a room stores nothing until `create` runs, and deleting it leaves nothing. Every method looks the room up through `#room`, `#roomInSetup` or `#pass`, which find nothing before that and afterwards. A method that reads the tables in another way has to check `#created` itself.
 - Operators have no screen and no secret. `scripts/operator.ts` writes a command into the table `operations` and calls `POST /api/operations`, which makes the Worker run what is waiting (`src/worker/operator.ts`). Being able to write to the database is the whole authority. The endpoint takes no input and reveals nothing, so anybody may call it. A command that has not been answered within two minutes is never run, so that one which was given up does not take effect later. Running a command twice has to be harmless, because one that was interrupted is run again.
 - What an operator can change while the service runs is a row in the table `settings`, not a variable of the Worker. Without a row, the default in `src/worker/settings.ts` applies.
@@ -80,19 +84,25 @@ The `verify` skill explains how to read failures.
 
 ## Lifetime of a room
 
-- `nextStep` in `src/worker/room/lifetime.ts` derives from the stored messages what happens to a room next and when: a warning or its deletion. No date is stored anywhere. The periods are in `src/shared/lifetime.ts`.
-- The object has one alarm, which notifications and the lifetime share. `#wake` only brings it forward, and `alarm` ends by setting it for whatever comes first. The constructor reads it, and sets it when there is none.
+- `nextStep` in `src/worker/room/lifetime.ts` derives from the members and the stored messages what happens to a room next and when: a warning or its deletion. No date is stored anywhere. The periods are in `src/shared/lifetime.ts`.
+- The object has one alarm, which notifications, the lifetime and the expiry of invitations share. `#wake` only brings it forward, and `alarm` ends by setting it for whatever comes first. The constructor reads it, and sets it when there is none.
 - Deleting closes the room first (`closed_at`, the passes and the sockets), and then removes the directory entry and the storage. If that fails, the alarm repeats it every hour.
 - The capacity grows when it matters: `expandCapacity` runs before every comparison with it and before it is shown. `capacity_fixed` means that an operator has chosen it.
 
 ## Keys
 
 - The passkey's PRF output and the room's master key never leave the browser. The server stores only the master key wrapped for each passkey and for each unused invitation.
-- The browser keeps the master key as a non-extractable `CryptoKey`. The raw bytes exist in three situations and are zeroed afterwards: while a passkey is being added, while the admin area is open (to wrap the key for invitations), and while a person joins from an invitation. In the first two the member authenticates with a passkey first and the bytes are unwrapped from the server's copy.
+- The browser keeps the master key as a non-extractable `CryptoKey`, together with the room and the member that it was unwrapped for (`src/client/lib/keystore.ts`). Only a passkey proves who the member is. What the server says about it is checked against the stored key.
+- The raw bytes of the master key exist in three situations and are zeroed afterwards: while a passkey is being added, while the admin area is open (to wrap the key for invitations), and while a person joins from an invitation. In the first two the member authenticates with a passkey first and the bytes are unwrapped from the server's copy.
+- Whatever comes out of sealed data is checked again after opening: lengths, names, previews and the header of an image (`src/client/lib/image-header.ts`). The limits that a browser applies before sealing do not bind a member with changed software.
+- The PRF output is used once and overwritten (`once` in `src/client/lib/passkey.ts`).
+- A passkey is discarded only when the server has refused it (`wasRefused`). When the answer was lost, the passkey may be registered, and the page leads to the entrance instead.
+- An invitation belongs to the admin who issued it. It ends when they leave, are suspended, lose the role or are invited again. A member who is invited again loses the role of an admin, and comes back with the system message `returned`.
 - An invitation link carries a secret after `#`, which is never sent. The invitation's identifier, and together with the passphrase a verifier and a wrapping key, are derived from it in `src/client/crypto/invite.ts`. The server sees the identifier and the verifier, and stores only a hash of the verifier. The passphrase itself is never sent.
 - Text that the server must not read (usernames, the passphrase) is sealed with `src/client/crypto/sealed.ts`, which pads it to a fixed size so that the length is hidden too.
-- A message body is sealed with `src/client/crypto/message.ts`, under a key derived for that one message and bound to the room, the sender and the message identifier. The server cannot move it to another sender or message. It is padded to a multiple of 64 bytes.
-- The preview that a notification shows is sealed with `src/client/crypto/preview.ts`, under its own key bound to the room, the sender and the message. It is one line of at most 100 characters, padded to a fixed size.
+- A message body is sealed with `src/client/crypto/message.ts`, under a key derived for that one message and bound to the room, the sender and the message identifier. The server cannot move it to another sender or message. It contains the time of writing (`at`), which is shown when it differs from the time of the server. It is padded to a multiple of 64 bytes.
+- The chat keeps what it has opened under everything that the seal binds, and opens it again when any of that differs. Never look up opened content by the identifier of the message alone.
+- The preview that a notification shows is sealed with `src/client/crypto/preview.ts`, under its own key bound to the room, the sender and the message. It is one line of at most 100 characters, padded to a fixed size. The preview of an image is empty, which proves that an image was sent.
 - A member's display name and icon are sealed with `src/client/crypto/profile.ts`, under keys bound to the room and the member. The icon is cut to a 128-pixel JPEG in the browser and padded to a fixed size. It is stored in the `Room` object, and other members fetch it one member at a time.
 - A reaction is one emoji, sealed with `src/client/crypto/reaction.ts` under a key bound to the room, the member and the message, and padded so that every sealed reaction has the same length. The server knows who reacted to which message, not with what.
 - An image and its thumbnail are sealed as bytes with `src/client/crypto/image.ts`, under two keys bound to the room, the sender and the message. The width, height and type are sealed as the body of the message. The browser accepts only WebP and JPEG as the type, because it opens the decrypted data. Images are not padded: the server sees their size.
@@ -103,6 +113,8 @@ The `verify` skill explains how to read failures.
 ## Messages
 
 - A page talks to its room over one WebSocket, `GET /api/room/socket`. The frames are defined in `src/shared/chat.ts`. The Worker checks the origin and passes the request to the `Room` object, which uses the Hibernation API.
+- One member can only do so much at once (`src/worker/room/budget.ts`). Beyond that a socket is closed with 1013, and a request is answered with `slow_down`. Every new frame or writing method has to spend from that budget.
+- `hello` carries the identifier of the build. When it differs from the one of the page, the page loads again in a quiet moment (`src/client/lib/refresh.ts`). Pages can stay open for weeks, so the Worker has to understand the version before.
 - A message has a sequence number (`seq`, its place in the conversation). The room has a revision counter (`rev`), which is stamped on a message whenever it changes. A returning page sends the last revision it saw and receives what changed since then. If too much changed, it starts again from the latest page.
 - A reaction is stored on its message. Setting or removing one stamps a new revision on the message and sends the message to every socket, the same way a deletion does.
 - The browser chooses the message identifier, so that a send can be repeated after a reconnect without storing it twice. The sender is always the member of the entry pass, never a value from the frame.
@@ -115,7 +127,7 @@ The `verify` skill explains how to read failures.
 - An image is a message of the kind `image`. It is sent over HTTP as a form (`POST /api/room/images`), not over the socket, and then reaches everyone as a `message` frame. The sealed bytes are in the `images` table, apart from the messages, and are fetched one at a time.
 - `src/client/lib/images.ts` redraws every image on a canvas before sending it. That limits the size and removes what the camera wrote into the file, such as the location.
 - `src/client/lib/thumbnails.ts` loads the thumbnails near the visible part of a list, a few at a time, and keeps them in memory only. The chat and the image list share one instance, created in `Room.svelte`.
-- `room.used` is the number of sealed bytes stored: message bodies, reactions, images, thumbnails and icons. SQLite triggers maintain it, so code that writes these columns does not count anything itself. A new kind of stored content needs its own trigger and a term in `recountStorage`.
+- `room.used` is the number of sealed bytes stored: message bodies, reactions, images, thumbnails and icons, and 200 bytes for each message, which also count after it was deleted. SQLite triggers maintain it, so code that writes these columns does not count anything itself. A new kind of stored content needs its own trigger and a term in `recountStorage`.
 - An image is refused when it would exceed `room.capacity`. Text and reactions may exceed it by `TEXT_RESERVE`, so that a room that is full of images can still talk. System messages and icons are never refused.
 
 ## Notifications and the home screen
@@ -125,7 +137,7 @@ The `verify` skill explains how to read failures.
 - The sender's browser seals the preview and sends it along with the message. The `previews` table keeps it only until every device has been told.
 - The push is encrypted for the device (`src/worker/push/encrypt.ts`, RFC 8291) and padded, so that every push has the same size. Each room has its own VAPID key. The signed token is stored and reused for hours, because Apple asks senders not to renew it more than once an hour.
 - The payload is a declarative push message with `mutable: true`. Safari hands it to the service worker as `event.notification`, accepts only a replacement that has `navigate`, and shows the message's own `body` (a fixed text chosen by the subscribing browser) if the service worker fails. Other browsers hand over the same JSON as `event.data`.
-- The service worker shows the fixed text when it cannot open the preview, or not within three seconds. WebKit bug 283793 reports that `indexedDB`, which holds the key, is missing on iOS when a push wakes the service worker in the background. Nothing in the tests can show whether that still happens.
+- The service worker takes nothing readable from the payload: the name of the room comes from the key store (from the payload only if the store is empty), the text from what it could open. It shows a fixed text of its own when it cannot open the preview, or not within three seconds. WebKit bug 283793 reports that `indexedDB`, which holds the key, is missing on iOS when a push wakes the service worker in the background. Nothing in the tests can show whether that still happens.
 - `PUSH_HOSTS` in `cloudflare.config.ts` lists the push services the Worker may send to. A subscription anywhere else is refused, so that a member cannot make the Worker call an address of their choice.
 - The service worker is registered when a member turns notifications on and unregistered when they turn them off or are no longer in the room. Registered means on. It has no `fetch` handler and caches nothing.
 - The manifest comes from the Worker (`/api/room/manifest`), because it contains the room name. Only members get it, and the page links to it only after entering.
@@ -142,9 +154,10 @@ The `verify` skill explains how to read failures.
 - A test that checks that something readable is absent from sealed data must search for a long text, or for one with a character that base64url does not have (`"prf`, not `prf`). A word of three or four letters matches random ciphertext by chance sooner or later.
 - End-to-end tests create rooms with `createRoom`, which uses a creation code (`E2E_ROOM_CODE`), so that the limits do not apply. `tests/e2e/support/setup.ts` issues it.
 - Tests that change the settings of the service, or that use the operator's commands a lot, belong in `tests/e2e/service`. They are the Playwright project `service`, which runs one test at a time after all others. Everything else is the project `rooms`.
+- `tests/e2e/distrust.spec.ts` plays a server whose program is honest and whose data is not. `tests/e2e/accessibility.spec.ts` looks at every screen with axe, in both colour schemes. Add new screens to it.
 - `operator()` in `tests/e2e/support/operator.ts` runs the real command line tool against the local server. `operate()` in `tests/worker/support/client.ts` runs a command inside the Workers runtime.
 - Time-dependent rules are tested in `tests/worker` with Vitest fake timers and `runDurableObjectAlarm`. There is no way to change the clock in a deployed Worker, and none should be added.
-- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests against a deployed environment instead of a local server. Set `E2E_ROOM_CODE` to a code from `pnpm operator --mode staging code --uses 1000 --days 1 --json`. The names of the rooms are written to `test-results/rooms.txt`. CI issues the code itself and deletes the rooms afterwards.
+- `E2E_BASE_ORIGIN=https://<domain> pnpm e2e` runs the Playwright tests that are marked `DEPLOYED` against a deployed environment instead of a local server, and all of them with `E2E_ALL=1`. Mark a test only if a deployed environment can show something that the local server cannot. Staging runs on the free plan, which allows 100,000 written rows a day, and the whole suite writes about a quarter of that. When they are used up, no room answers until midnight UTC. Set `E2E_ROOM_CODE` to a code from `pnpm operator --mode staging code --uses 1000 --days 1 --json`. The names of the rooms are written to `test-results/rooms.txt`. CI issues the code itself and deletes the rooms afterwards.
 - A milestone is complete when `pnpm check` and CI pass. Never make work wait for a check by a person, such as a test on a real device, and never list one as a to-do. When automation cannot show something, write it down as an unverified assumption and continue.
 
 ## Environments
