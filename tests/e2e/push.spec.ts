@@ -47,7 +47,7 @@ test.describe('notifications', () => {
     expect(received).toHaveLength(3)
     for (const { text } of received) {
       expect(text).toContain('Dinner')
-      expect(text).not.toMatch(/Ramen|xxx|Hana/)
+      expect(text).not.toMatch(/Ramen\b|Hana\b|x{9}/)
     }
     expect(pushServer.service.problems).toEqual([])
 

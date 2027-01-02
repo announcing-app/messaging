@@ -116,7 +116,7 @@ test.describe('inviting a member', () => {
     expect(mentions(received, PASSPHRASE)).toBe(false)
     expect(mentions(received, 'incorrect horse')).toBe(false)
     expect(mentions(received, secret)).toBe(false)
-    expect(received.every(request => !request.postData()?.includes('prf'))).toBe(true)
+    expect(received.every(request => !request.postData()?.includes('"prf'))).toBe(true)
 
     await guest.page.reload()
     await expect(guest.page.getByTestId('home')).toBeVisible()

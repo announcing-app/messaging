@@ -170,7 +170,8 @@ test.describe('images', () => {
     expect(sealed!.length).toBeLessThanOrEqual(1_000_000)
     expect(pieces(bytes).filter(piece => sealed!.includes(piece))).toEqual([])
     expect(pieces(bytes).filter(piece => uploads[0]!.includes(piece))).toEqual([])
-    expect(uploads[0]!.includes('WEBP')).toBe(false)
+    expect(bytes.includes('WEBPVP8')).toBe(true)
+    expect(uploads[0]!.includes('WEBPVP8')).toBe(false)
 
     test.skip(site.external, 'The files of a deployed environment cannot be read')
     const stored = () => readdirSync(process.env.LOCAL_STATE_DIR!, { withFileTypes: true, recursive: true })

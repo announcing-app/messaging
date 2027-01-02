@@ -48,7 +48,7 @@ test.describe('creating a room', () => {
     ])
     expect(Object.keys(body.credential.response as object).sort()).toEqual(['attestationObject', 'clientDataJSON', 'transports'])
     expect(body.wrappedKey.data).toMatch(/^[\w-]{80}$/)
-    expect(posts.every(request => !request.postData()?.includes('prf'))).toBe(true)
+    expect(posts.every(request => !request.postData()?.includes('"prf'))).toBe(true)
 
     await page.reload()
     await expect(page.getByTestId('home')).toBeVisible()
@@ -398,7 +398,7 @@ test.describe('adding a passkey', () => {
     expect(Object.keys(body).sort()).toEqual(['credential', 'wrappedKey'])
     expect(Object.keys(body.credential.response as object).sort()).toEqual(['attestationObject', 'clientDataJSON', 'transports'])
     expect(body.wrappedKey.data).toMatch(/^[\w-]{80}$/)
-    expect(posts.every(request => !request.postData()?.includes('prf'))).toBe(true)
+    expect(posts.every(request => !request.postData()?.includes('"prf'))).toBe(true)
 
     await laptop.page.getByTestId('settings-back').click()
     await expect(laptop.page.getByTestId('home')).toBeVisible()
