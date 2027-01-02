@@ -285,6 +285,32 @@ test.describe('two people at one computer', () => {
     expect(authenticator.credentials()).toHaveLength(2)
   })
 
+  test('are told apart later when the invitation could not be looked up at once', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Train', PASSPHRASE)
+    const forHana = await inviteMember(admin.page, 'Hana')
+    const forBen = await inviteMember(admin.page, 'Ben')
+    const { page, authenticator } = await device()
+    await join({
+      page,
+      authenticator,
+      context: page.context(),
+    }, forHana, PASSPHRASE)
+    await page.goto('about:blank')
+    await page.route('**/api/room/invite/peek', route => route.abort())
+    await page.goto(forBen)
+    await expect(page.getByTestId('home')).toBeVisible()
+    expect(page.url()).toBe(forBen)
+    await page.unroute('**/api/room/invite/peek')
+    await page.getByTestId('open-settings').click()
+    await page.getByTestId('sign-out-here').click()
+    await page.getByTestId('passphrase').fill(PASSPHRASE)
+    await page.getByTestId('check-passphrase').click()
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('home')).toBeVisible()
+    expect(new URL(page.url()).hash).toBe('')
+  })
+
   test('can sign out of it', async ({ device }) => {
     const admin = await device()
     const room = await openRoom(admin, 'Library')

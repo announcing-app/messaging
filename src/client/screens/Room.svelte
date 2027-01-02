@@ -74,6 +74,7 @@
 
   function entered(value: RoomSession) {
     session = value
+    keepLink = false
     opened()
   }
 
