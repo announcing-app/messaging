@@ -218,11 +218,12 @@ app.get('/api/site', async (c) => {
   if (place.kind !== 'room' && passOf(c))
     clearPass(c)
   if (place.kind === 'base') {
-    const { creation, challenge } = await readSettings(c.env.DB)
+    const { creation, challenge, legal } = await readSettings(c.env.DB)
     return c.json<SiteResponse>({
       kind: 'base',
       location: suggestLocation(c.req.raw.cf as IncomingRequestCfProperties | undefined),
       creation: { code: creation === 'code', challenge: challenge?.site ?? null },
+      legal,
     })
   }
   if (place.kind === 'moved') {
@@ -234,7 +235,16 @@ app.get('/api/site', async (c) => {
   if (place.kind === 'none')
     return c.json<SiteResponse>({ kind: 'none' }, 404)
   const room = inRoom(c, place.id)
-  return c.json<SiteResponse>({ kind: 'room', roomId: room.id, session: await sessionOf(c, room.stub) })
+  const [session, { legal }] = await Promise.all([
+    sessionOf(c, room.stub),
+    readSettings(c.env.DB),
+  ])
+  return c.json<SiteResponse>({
+    kind: 'room',
+    roomId: room.id,
+    session,
+    legal,
+  })
 })
 
 app.get('/api/room/manifest', async (c) => {
@@ -368,13 +378,15 @@ app.post('/api/room/setup/finish', async (c) => {
     return failure(c, 'setup_unavailable', 403)
   const response = parseRegistration(body?.credential)
   const wrappedKey = parseWrappedKey(body?.wrappedKey)
-  if (!response || !wrappedKey)
+  const name = parseSealed(body?.name, SEALED_NAME_PATTERN)
+  if (!response || !wrappedKey || !name)
     return failure(c, 'bad_request', 400)
   const result = await room.stub.setupFinish({
     setupToken,
     rp: room.rp,
     response,
     wrappedKey,
+    name,
     device: describeDevice(c.req.header('User-Agent')),
   })
   if (!result.ok) {

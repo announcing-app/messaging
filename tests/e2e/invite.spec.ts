@@ -2,7 +2,7 @@ import type { Request } from '@playwright/test'
 import { decodeUserHandle } from '../../src/shared/handle.ts'
 import { expect, test } from './support/fixtures.ts'
 import { answerPassphrase, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoom, openRoomWithPassphrase, reinvite, setPassphrase } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -19,7 +19,7 @@ function mentions(requests: Request[], text: string): boolean {
 }
 
 test.describe('inviting a member', () => {
-  test('an admin invites a person, who joins with the passphrase and a new passkey', async ({ device }) => {
+  test('an admin invites a person, who joins with the passphrase and a new passkey', DEPLOYED, async ({ device }) => {
     const admin = await device()
     await admin.context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const sent: Request[] = []
@@ -32,7 +32,7 @@ test.describe('inviting a member', () => {
     await expect(admin.page.getByTestId('passphrase-unset')).toBeVisible()
     await expect(admin.page.getByTestId('create-invite')).toBeDisabled()
     await expect(admin.page.getByTestId('member-count')).toHaveText('1 of up to 50')
-    await expect(admin.page.getByTestId('member')).toContainText(['No username'])
+    await expect(admin.page.getByTestId('member')).toContainText(['Owner'])
     expect(await horizontalOverflow(admin.page)).toBe(0)
 
     await admin.page.getByTestId('passphrase-input').fill('short')

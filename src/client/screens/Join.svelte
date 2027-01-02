@@ -1,5 +1,5 @@
 <script lang='ts'>
-  import type { RoomSession } from '../../shared/api.ts'
+  import type { LegalLinks, RoomSession } from '../../shared/api.ts'
   import type { InviteLink, OpenedInvite } from '../lib/invites.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
@@ -11,11 +11,13 @@
   import { passkeyNotice } from '../lib/notices.ts'
   import { createPasskey, passkeysAvailable } from '../lib/passkey.ts'
   import { m } from '../paraglide/messages.js'
+  import Legal from './Legal.svelte'
   import Notice from './Notice.svelte'
 
-  const { roomId, secret, onDone }: {
+  const { roomId, secret, legal, onDone }: {
     roomId: string
     secret: string
+    legal: LegalLinks
     onDone: (session: RoomSession) => void
   } = $props()
 
@@ -216,9 +218,13 @@
       {#if phase === 'confirm'}
         <button type='button' data-testid='confirm-passkey' onclick={confirm}>{m.setup_confirm_button()}</button>
       {:else}
+        {#if legal.terms}
+          <p class='note' data-testid='accept-terms'>{m.legal_accept_join()}</p>
+        {/if}
         <button type='button' data-testid='create-passkey' disabled={phase !== 'passkey' || !available} onclick={register}>{m.setup_button()}</button>
       {/if}
     {/if}
+    <Legal links={legal} />
   {/if}
 </div>
 
@@ -254,5 +260,9 @@
     display: grid;
     gap: 0.375rem;
     font-weight: 600;
+  }
+
+  .note {
+    font-size: 0.875rem;
   }
 </style>

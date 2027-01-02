@@ -3,6 +3,7 @@
   import type { Prepared } from '../lib/entry.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onMount } from 'svelte'
+  import { MEMBER_NAME_MAX_LENGTH, normalizeMemberName } from '../../shared/api.ts'
   import { NOTICE_PERIOD, QUIET_PERIOD } from '../../shared/lifetime.ts'
   import { ApiError } from '../lib/api.ts'
   import { createCreatorPasskey, discardPasskey, finishSetup, isFresh, prepareSetup, readKeyMaterial } from '../lib/entry.ts'
@@ -25,6 +26,8 @@
   let phase = $state<Phase>('loading')
   let message = $state<string>()
   let roomName = $state<string>()
+  let name = $state('')
+  let chosenName = ''
   let setup: Prepared<SetupOptionsResponse> | undefined
   let created: CreatedPasskey | undefined
 
@@ -64,6 +67,7 @@
         setup: current,
         created: passkey,
         keyMaterial,
+        name: chosenName,
       }))
     }
     catch (error) {
@@ -92,7 +96,16 @@
     await finish(current, passkey, keyMaterial)
   }
 
-  async function start() {
+  async function start(event: SubmitEvent) {
+    event.preventDefault()
+    if (phase !== 'ready' || !available)
+      return
+    const normalized = normalizeMemberName(name)
+    if (!normalized) {
+      message = m.setup_name_invalid({ max: MEMBER_NAME_MAX_LENGTH })
+      return
+    }
+    chosenName = normalized
     message = undefined
     phase = 'working'
     let current: SetupOptionsResponse
@@ -136,32 +149,50 @@
       {#if roomName}
         <p class='room' data-testid='room-name'>{roomName}</p>
       {/if}
-      <h1>{m.setup_title()}</h1>
+      <h1>{m.setup_room_title()}</h1>
     </header>
     {#if phase === 'confirm'}
       <p>{m.setup_confirm_body()}</p>
-    {:else}
-      <p>{m.setup_body()}</p>
-      <p>{m.setup_warning()}</p>
-      <p>{m.setup_unjoined({ days: UNJOINED_DAYS })}</p>
-    {/if}
-    {#if !available}
-      <Notice>{m.error_passkeys_missing()}</Notice>
-    {:else if message}
-      <Notice>{message}</Notice>
-    {/if}
-    {#if phase === 'confirm'}
+      {#if message}
+        <Notice>{message}</Notice>
+      {/if}
       <button type='button' data-testid='confirm-passkey' onclick={confirm}>{m.setup_confirm_button()}</button>
     {:else}
-      <button type='button' data-testid='create-passkey' disabled={phase !== 'ready' || !available} onclick={start}>{m.setup_button()}</button>
+      <form onsubmit={start}>
+        <label>
+          <span>{m.setup_name_label()}</span>
+          <input type='text' bind:value={name} data-testid='own-name' autocomplete='name' enterkeyhint='done' required />
+        </label>
+        <p class='note'>{m.setup_name_note()}</p>
+        <p>{m.setup_body()}</p>
+        <p>{m.setup_warning()}</p>
+        <p>{m.setup_unjoined({ days: UNJOINED_DAYS })}</p>
+        {#if !available}
+          <Notice>{m.error_passkeys_missing()}</Notice>
+        {:else if message}
+          <Notice>{message}</Notice>
+        {/if}
+        <button type='submit' data-testid='create-passkey' disabled={phase !== 'ready' || !available}>{m.setup_button()}</button>
+      </form>
     {/if}
   {/if}
 </div>
 
 <style>
-  .screen {
+  .screen,
+  form {
     display: grid;
     gap: 1rem;
+  }
+
+  label {
+    display: grid;
+    gap: 0.375rem;
+    font-weight: 600;
+  }
+
+  .note {
+    font-size: 0.875rem;
   }
 
   h1 {

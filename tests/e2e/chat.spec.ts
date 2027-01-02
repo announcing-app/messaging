@@ -3,8 +3,8 @@ import type { Device, DeviceOptions } from './support/fixtures.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './support/fixtures.ts'
-import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openMember, openRoomWithPassphrase, sendMessage, sendMessages } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openMember, openRoom, openRoomWithPassphrase, sendMessage, sendMessages } from './support/flows.ts'
+import { DEPLOYED, site } from './support/site.ts'
 import { storedFiles } from './support/state.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -24,7 +24,7 @@ function texts(page: Page) {
 }
 
 test.describe('talking', () => {
-  test('two members talk, and each sees who wrote what', async ({ device }) => {
+  test('two members talk, and each sees who wrote what', DEPLOYED, async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Two of us')
     await expect(admin.page.getByTestId('system-message')).toHaveText('Hana joined.')
     await expect(member.page.getByTestId('system-message')).toHaveText('Hana joined.')
@@ -40,7 +40,7 @@ test.describe('talking', () => {
     await expect(admin.page.getByTestId('chat-empty')).toHaveCount(0)
     await expect(texts(member.page)).toHaveText(['Hello from the owner'])
     await expect(member.page.getByTestId('message')).toHaveAttribute('data-mine', 'false')
-    await expect(member.page.getByTestId('message-sender')).toHaveText('No username')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('Owner')
     await expect(admin.page.getByTestId('message')).toHaveAttribute('data-mine', 'true')
     await expect(admin.page.getByTestId('message-sender')).toHaveCount(0)
     await expect(admin.page.getByTestId('day')).toHaveText(/^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, \d{4}$/)
@@ -163,7 +163,7 @@ test.describe('talking', () => {
     await expect(member.page.getByTestId('unread-mark')).toHaveCount(0)
   })
 
-  test('what is written while the connection is down arrives once it returns', async ({ device }) => {
+  test('what is written while the connection is down arrives once it returns', DEPLOYED, async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Tunnel')
     let down = false
     const open: { close: () => Promise<void> }[] = []
@@ -205,6 +205,56 @@ test.describe('talking', () => {
 
     await member.page.reload()
     await expect(texts(member.page)).toHaveText(everything)
+  })
+
+  test('an open page moves on to a new version in a quiet moment, not while somebody is writing', async ({ device }) => {
+    const owner = await device()
+    const { page } = owner
+    await openRoom(owner, 'Versions')
+    await page.clock.install()
+    let build: string | undefined
+    const open: { close: () => Promise<void> }[] = []
+    await page.routeWebSocket(/\/api\/room\/socket/, (route) => {
+      const server = route.connectToServer()
+      server.onMessage((data) => {
+        const hello = build !== undefined && String(data).startsWith('{"t":"hello"')
+        route.send(hello
+          ? JSON.stringify({
+              ...JSON.parse(String(data)) as object,
+              build,
+            })
+          : data)
+      })
+      open.push({
+        close: async () => {
+          await server.close()
+          await route.close({ code: 4000 })
+        },
+      })
+    })
+    await page.reload()
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    let loads = 0
+    page.on('load', () => loads++)
+    await page.clock.fastForward(60_000)
+
+    build = 'next'
+    await page.getByTestId('message-input').fill('half a thought')
+    await Promise.all(open.splice(0).map(socket => socket.close()))
+    await expect(page.getByTestId('home')).not.toHaveAttribute('data-link', 'open')
+    await page.clock.fastForward(5000)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await page.clock.fastForward(60_000)
+    await expect(page.getByTestId('message-input')).toHaveValue('half a thought')
+    expect(loads).toBe(0)
+
+    await page.getByTestId('message-input').fill('')
+    await page.clock.fastForward(60_000)
+    await expect.poll(() => loads).toBe(1)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    await page.clock.fastForward(60_000)
+    await expect(page.getByTestId('home')).toHaveAttribute('data-link', 'open')
+    expect(loads).toBe(1)
   })
 
   test('what is written is sealed before it leaves the browser, and the server keeps only that', async ({ device }) => {
@@ -472,7 +522,7 @@ test.describe('Japanese', () => {
     const { page } = await device({ locale: 'ja-JP' })
     await createRoom(page, 'おしゃべり')
     await page.getByTestId('create-passkey').click()
-    await expect(page.getByTestId('chat-empty')).toHaveText('まだメッセージはありません。')
+    await expect(page.getByTestId('chat-empty')).toContainText('まだ、ほかに誰もいません。')
     await expect(page.getByTestId('open-admin')).toHaveText('管理')
     await expect(page.getByTestId('open-settings')).toHaveText('設定')
     await expect(page.getByTestId('message-input')).toHaveAttribute('placeholder', 'メッセージ')

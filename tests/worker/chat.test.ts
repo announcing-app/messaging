@@ -15,6 +15,7 @@ import {
   messageId,
   openRoom,
   roomOrigin,
+  SEALED_NAME,
   sealedBody,
   setPassphrase,
   upgrade,
@@ -40,6 +41,7 @@ describe('connecting', () => {
     const socket = await connect(owner, roomId)
     expect(await socket.expect('hello')).toEqual({
       t: 'hello',
+      build: 'test',
       userId: ownerId,
       roomName: 'Test room',
       rev: 0,
@@ -51,7 +53,7 @@ describe('connecting', () => {
       members: [
         {
           userId: ownerId,
-          name: null,
+          name: SEALED_NAME,
           displayName: null,
           icon: null,
           admin: true,
@@ -824,7 +826,7 @@ describe('when access ends', () => {
       members: [
         {
           userId: ownerId,
-          name: null,
+          name: SEALED_NAME,
           displayName: null,
           icon: null,
           admin: true,

@@ -327,6 +327,9 @@
     {#if view.deletion}
       <p class='value' data-testid='deletion'>{deletionText(view.deletion.reason, view.deletion.at)}</p>
     {/if}
+    {#if filled >= STORAGE_WARNING}
+      <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
+    {/if}
 
     <section>
       <h2>{m.passphrase_title()}</h2>
@@ -366,29 +369,20 @@
       {/if}
     </section>
 
-    <section data-testid='storage'>
-      <h2>{m.storage_title()}</h2>
-      <p data-testid='storage-use'>{m.storage_use({
-        used: formatSize(view.storage.used),
-        capacity: formatSize(view.storage.capacity),
-      })}</p>
-      <div class={[
-        'meter',
-        { low: filled >= STORAGE_WARNING },
-      ]} aria-hidden='true'>
-        <span style:width='{Math.min(filled, 1) * 100}%'></span>
-      </div>
-      {#if filled >= STORAGE_WARNING}
-        <p class='value' data-testid='storage-warning'>{m.storage_warning()}</p>
+    <section>
+      <h2>{m.invite_title()}</h2>
+      {#if full}
+        <p data-testid='member-limit'>{m.invite_limit({ limit: view.memberLimit })}</p>
+      {:else}
+        <form onsubmit={inviteNew}>
+          <label>
+            <span>{m.invite_name_label()}</span>
+            <input type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
+          </label>
+          <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
+          <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
+        </form>
       {/if}
-      {#if view.storage.expands}
-        <p class='note' data-testid='storage-expands'>{m.storage_expands({
-          days: EXPANSION_DAYS,
-          writers: EXPANSION_WRITERS,
-          capacity: formatSize(EXPANDED_CAPACITY),
-        })}</p>
-      {/if}
-      <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
     </section>
 
     <section>
@@ -423,22 +417,6 @@
     </section>
 
     <section>
-      <h2>{m.invite_title()}</h2>
-      {#if full}
-        <p data-testid='member-limit'>{m.invite_limit({ limit: view.memberLimit })}</p>
-      {:else}
-        <form onsubmit={inviteNew}>
-          <label>
-            <span>{m.invite_name_label()}</span>
-            <input type='text' bind:value={memberName} data-testid='member-name' autocomplete='off' required />
-          </label>
-          <p class='note'>{m.invite_name_note({ max: MEMBER_NAME_MAX_LENGTH })}</p>
-          <button type='submit' data-testid='create-invite' disabled={phase !== 'ready' || !view.passphrase}>{m.invite_button()}</button>
-        </form>
-      {/if}
-    </section>
-
-    <section>
       <h2>{m.joining_title()}</h2>
       {#if view.joiningPaused}
         <p class='value' data-testid='joining-state'>{m.joining_paused_body()}</p>
@@ -447,6 +425,28 @@
         <p data-testid='joining-state'>{m.joining_open_body()}</p>
         <button type='button' class='secondary' data-testid='pause-joining' disabled={phase !== 'ready'} onclick={() => update(() => setJoining(roomId, true))}>{m.joining_pause()}</button>
       {/if}
+    </section>
+
+    <section data-testid='storage'>
+      <h2>{m.storage_title()}</h2>
+      <p data-testid='storage-use'>{m.storage_use({
+        used: formatSize(view.storage.used),
+        capacity: formatSize(view.storage.capacity),
+      })}</p>
+      <div class={[
+        'meter',
+        { low: filled >= STORAGE_WARNING },
+      ]} aria-hidden='true'>
+        <span style:width='{Math.min(filled, 1) * 100}%'></span>
+      </div>
+      {#if view.storage.expands}
+        <p class='note' data-testid='storage-expands'>{m.storage_expands({
+          days: EXPANSION_DAYS,
+          writers: EXPANSION_WRITERS,
+          capacity: formatSize(EXPANDED_CAPACITY),
+        })}</p>
+      {/if}
+      <button type='button' class='secondary' data-testid='admin-images' onclick={onImages}>{m.storage_images()}</button>
     </section>
 
     <section>

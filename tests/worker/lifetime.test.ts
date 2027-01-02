@@ -17,6 +17,7 @@ import {
   enter,
   messageId,
   newImage,
+  NO_LINKS,
   openRoom,
   roomOrigin,
   sealedBody,
@@ -448,7 +449,12 @@ describe('an admin who deletes the room', () => {
     expect(await tables()).not.toEqual([])
 
     await evictDurableObject(stub)
-    expect((await guest.browser.site(roomId)).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await guest.browser.site(roomId)).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
     expect((await guest.browser.post<ApiErrorBody>(`${roomOrigin(roomId)}/api/room/auth/options`)).body.error).toBe('room_not_found')
     expect(await alarmAt()).toBe(now + ERASE_RETRY)
     await tick(now + ERASE_RETRY)

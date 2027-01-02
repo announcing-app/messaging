@@ -12,6 +12,7 @@ import type { WaitingPush } from './push.ts'
 import { DurableObject } from 'cloudflare:workers'
 import { INVITE_FAILURE_LIMIT, MEMBER_LIMIT, PASSKEY_LIMIT } from '../../shared/api.ts'
 import { randomToken } from '../../shared/base64url.ts'
+import { BUILD } from '../../shared/build.ts'
 import { CLOSE_CODES, isContent, isMessageId, SEALED_MESSAGE_PATTERN, SEALED_REACTION_PATTERN, SOCKET_FRAME_MAX_LENGTH, SOCKET_PING, SOCKET_PONG, SOCKETS_PER_MEMBER } from '../../shared/chat.ts'
 import { decodeUserHandle, encodeUserHandle, newUserId } from '../../shared/handle.ts'
 import { SEALED_PREVIEW_PATTERN } from '../../shared/push.ts'
@@ -437,6 +438,7 @@ export class Room extends DurableObject<Env> {
       : undefined
     return {
       t: 'hello',
+      build: BUILD,
       userId,
       roomName: this.#sql.exec<{ name: string }>('SELECT name FROM room').one().name,
       rev: currentRev(this.#sql),
@@ -628,6 +630,7 @@ export class Room extends DurableObject<Env> {
     rp: RelyingParty
     response: RegistrationResponseJSON
     wrappedKey: WrappedKey
+    name: string
     device: string
   }): Promise<Result<Entered>> {
     const hash = await hashToken(input.setupToken)
@@ -656,7 +659,7 @@ export class Room extends DurableObject<Env> {
       if (!this.#useChallenge(challenge, now))
         return fail('challenge_expired')
       const userId = room.setup_user_id!
-      this.#sql.exec('INSERT INTO users (id, admin, created_at) VALUES (?, 1, ?)', userId, now)
+      this.#sql.exec('INSERT INTO users (id, name, admin, created_at) VALUES (?, ?, 1, ?)', userId, input.name, now)
       if (!this.#insertPasskey(userId, info, input.wrappedKey, now))
         throw new Error('The first passkey of a room could not be stored')
       this.#sql.exec('UPDATE room SET setup_token_hash = NULL, setup_user_id = NULL, setup_expires_at = NULL')

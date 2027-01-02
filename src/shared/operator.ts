@@ -1,3 +1,4 @@
+import type { LegalLinks } from './api.ts'
 import type { StorageUse } from './images.ts'
 
 export const CREATION_MODES = ['open', 'code'] as const
@@ -34,6 +35,7 @@ export interface ServiceReport {
   roomsPerAddress: number
   challenge: boolean
   alerts: boolean
+  legal: LegalLinks
 }
 
 export interface CodeReport {
@@ -57,6 +59,7 @@ export type OperatorCommand =
   | { do: 'revoke', id: number }
   | { do: 'challenge', keys: { site: string, secret: string } | null }
   | { do: 'alerts', url: string | null }
+  | { do: 'legal', links: LegalLinks }
 
 export type OperatorResult =
   | { ok: true, value: unknown }

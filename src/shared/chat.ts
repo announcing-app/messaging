@@ -73,6 +73,7 @@ export type ClientFrame =
 export type ServerFrame =
   | {
     t: 'hello'
+    build: string
     userId: string
     roomName: string
     rev: number

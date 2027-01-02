@@ -1,7 +1,9 @@
 import { expect, test } from '../support/fixtures.ts'
-import { createRoom, openRoom } from '../support/flows.ts'
+import { answerPassphrase, createRoom, inviteMember, openRoom, openRoomWithPassphrase } from '../support/flows.ts'
 import { operator, startUnanswered, waitingCommands } from '../support/operator.ts'
 import { site } from '../support/site.ts'
+
+const PASSPHRASE = 'correct horse battery'
 
 test.skip(site.external, 'The commands of the operator need access to the database')
 
@@ -35,6 +37,38 @@ test.describe('the operator', () => {
     await operator('status')
     await owner.page.reload()
     await expect(owner.page.getByTestId('home')).toBeVisible()
+  })
+
+  test('links to the terms of use and the privacy policy', async ({ device }) => {
+    const admin = await device()
+    await openRoomWithPassphrase(admin, 'Legal', PASSPHRASE)
+    const link = await inviteMember(admin.page, 'Hana')
+    const guest = await device()
+    await guest.page.goto(`${site.base}/`)
+    await expect(guest.page.getByTestId('base')).toBeVisible()
+    await expect(guest.page.getByTestId('legal')).toHaveCount(0)
+    await expect(guest.page.getByTestId('accept-terms')).toHaveCount(0)
+
+    await operator('legal', '--terms', 'https://example.org/terms', '--privacy', 'https://example.org/privacy')
+    await guest.page.reload()
+    const links = guest.page.getByTestId('legal').getByRole('link')
+    await expect(links).toHaveText(['Terms of use', 'Privacy policy'])
+    await expect(links.first()).toHaveAttribute('href', 'https://example.org/terms')
+    await expect(guest.page.getByTestId('accept-terms')).toHaveText('By creating a room, you accept the terms of use.')
+    await guest.page.goto(link)
+    await expect(links).toHaveCount(2)
+    await answerPassphrase(guest.page, PASSPHRASE)
+    await expect(guest.page.getByTestId('accept-terms')).toHaveText('By joining, you accept the terms of use.')
+    await guest.page.getByTestId('create-passkey').click()
+    await guest.page.getByTestId('open-settings').click()
+    await expect(links).toHaveCount(2)
+
+    await operator('legal', '--privacy', 'https://example.org/privacy')
+    await guest.page.goto(`${site.base}/`)
+    await expect(links).toHaveText(['Privacy policy'])
+    await expect(guest.page.getByTestId('accept-terms')).toHaveCount(0)
+    await expect(operator('legal')).rejects.toThrow('Usage')
+    await operator('legal', '--remove')
   })
 
   test('reads about a room in the terminal', async ({ device }) => {

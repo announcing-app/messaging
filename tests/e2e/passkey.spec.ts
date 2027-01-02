@@ -1,17 +1,18 @@
 import type { Request } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import { encodeUserHandle, newUserId } from '../../src/shared/handle.ts'
 import { LOCATIONS } from '../../src/shared/location.ts'
 import { randomBytes, toBase64Url } from '../support/authenticator/core/index.ts'
 import { expect, test } from './support/fixtures.ts'
 import { createRoom, forgetKey, horizontalOverflow, openCreation, openRoom, submitRoom } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 function handleOf(id: string): string {
   return new TextDecoder().decode(Uint8Array.from(atob(id.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)))
 }
 
 test.describe('creating a room', () => {
-  test('the creator makes a room, creates a passkey and is in', async ({ device }) => {
+  test('the creator makes a room, creates a passkey and is in', DEPLOYED, async ({ device }) => {
     const { page, authenticator } = await device()
     const posts: Request[] = []
     page.on('request', (request) => {
@@ -24,6 +25,12 @@ test.describe('creating a room', () => {
     await expect(page.getByTestId('room-name')).toHaveText('Climbing club')
     expect(await horizontalOverflow(page)).toBe(0)
 
+    const name = `Kei ${randomUUID().slice(0, 18)}`
+    await page.getByTestId('own-name').fill(' \u3000 ')
+    await page.getByTestId('create-passkey').click()
+    await expect(page.getByTestId('notice')).toHaveText('Enter your name with up to 40 characters.')
+    expect(authenticator.operations).toEqual([])
+    await page.getByTestId('own-name').fill(` ${name} `)
     await page.getByTestId('create-passkey').click()
     await expect(page.getByTestId('home')).toBeVisible()
     await expect(page.getByTestId('room-name')).toHaveText('Climbing club')
@@ -37,8 +44,15 @@ test.describe('creating a room', () => {
     expect(handleOf(passkey!.userHandle)).toMatch(new RegExp(`^${room.id}\\.[\\w-]{22}$`))
 
     const finish = posts.find(request => request.url().endsWith('/api/room/setup/finish'))!
-    const body = finish.postDataJSON() as { credential: Record<string, unknown>, wrappedKey: { data: string } }
-    expect(Object.keys(body).sort()).toEqual(['credential', 'setupToken', 'wrappedKey'])
+    const body = finish.postDataJSON() as { credential: Record<string, unknown>, wrappedKey: { data: string }, name: string }
+    expect(Object.keys(body).sort()).toEqual([
+      'credential',
+      'name',
+      'setupToken',
+      'wrappedKey',
+    ])
+    expect(body.name).toMatch(/^[\w-]{254}$/)
+    expect(posts.some(request => request.postData()?.includes(name))).toBe(false)
     expect(Object.keys(body.credential).sort()).toEqual([
       'authenticatorAttachment',
       'id',
@@ -53,6 +67,11 @@ test.describe('creating a room', () => {
     await page.reload()
     await expect(page.getByTestId('home')).toBeVisible()
     expect(authenticator.operations).toEqual(['create'])
+
+    await expect(page.getByTestId('chat-empty')).toContainText('Nobody else is here yet.')
+    await page.getByTestId('invite-people').click()
+    await page.getByTestId('unlock-admin').click()
+    await expect(page.getByTestId('member')).toContainText([name])
   })
 
   test('a store that returns no key material at creation asks once more', async ({ device }) => {
@@ -106,6 +125,7 @@ test.describe('creating a room', () => {
 
       authenticator.prf = 'full'
       await page.goto(room.setupUrl)
+      await page.getByTestId('own-name').fill('Owner')
       await page.getByTestId('create-passkey').click()
       await expect(page.getByTestId('home')).toBeVisible()
       expect(authenticator.credentials()).toHaveLength(1)
@@ -203,7 +223,7 @@ test.describe('entering a room again', () => {
     expect(creator.authenticator.operations).toEqual(['create'])
   })
 
-  test('without the entry pass, one confirmation is enough', async ({ device }) => {
+  test('without the entry pass, one confirmation is enough', DEPLOYED, async ({ device }) => {
     const { page, context, authenticator } = await device()
     await openRoom({ page, context, authenticator }, 'Pass lost')
     await context.clearCookies()
@@ -332,7 +352,7 @@ test.describe('entering a room again', () => {
     await expect(stranger.page.getByTestId('enter')).toBeVisible()
   })
 
-  test('the entry pass is kept from scripts and from other rooms', async ({ device }) => {
+  test('the entry pass is kept from scripts and from other rooms', DEPLOYED, async ({ device }) => {
     const { page, context, authenticator } = await device()
     const first = await openRoom({ page, context, authenticator }, 'First room')
     expect(await page.evaluate(() => document.cookie)).toBe('')
@@ -496,7 +516,7 @@ test.describe('adding a passkey', () => {
 })
 
 test.describe('opening a room from the base domain', () => {
-  test('the chosen passkey leads to its room', async ({ device }) => {
+  test('the chosen passkey leads to its room', DEPLOYED, async ({ device }) => {
     const { page, context, authenticator } = await device()
     const first = await openRoom({ page, context, authenticator }, 'First room')
     const second = await openRoom({ page, context, authenticator }, 'Second room')
@@ -548,7 +568,7 @@ test.describe('Japanese', () => {
     await expect(page.getByTestId('setup')).toContainText('パスキーを作る')
     await expect(page.getByTestId('room-name')).toHaveText('山の会')
     await page.getByTestId('create-passkey').click()
-    await expect(page.getByTestId('home')).toContainText('まだメッセージはありません')
+    await expect(page.getByTestId('home')).toContainText('まだ、ほかに誰もいません')
 
     await forgetKey(page)
     await page.reload()

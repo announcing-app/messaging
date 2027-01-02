@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from './support/fixtures.ts'
 import { backToChat, createRoom, horizontalOverflow, inviteMember, join, openAdmin, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
 import { fileOf, keepFiles, look, picture, sendPictures, withExif } from './support/pictures.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 import { storedFiles } from './support/state.ts'
 
 const PASSPHRASE = 'correct horse battery'
@@ -39,7 +39,7 @@ async function openImages(page: Page) {
 }
 
 test.describe('images', () => {
-  test('a member sends images, and the others see them, small and large', async ({ device }) => {
+  test('a member sends images, and the others see them, small and large', DEPLOYED, async ({ device }) => {
     const { admin, member } = await roomOfTwo(device, 'Pictures')
     await sendMessage(admin.page, 'Show me')
     await sendPictures(member.page, [

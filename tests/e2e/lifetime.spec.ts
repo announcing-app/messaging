@@ -2,7 +2,7 @@ import type { ServerFrame } from '../../src/shared/chat.ts'
 import type { PushMessage } from '../../src/shared/push.ts'
 import { expect, test } from './support/fixtures.ts'
 import { hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openRoom, openRoomWithPassphrase, sendMessage } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 const DAY = 24 * 60 * 60 * 1000
@@ -12,7 +12,7 @@ function longDate(at: number): string {
 }
 
 test.describe('deleting a room', () => {
-  test('an admin deletes it, and it is gone for everybody', async ({ device }) => {
+  test('an admin deletes it, and it is gone for everybody', DEPLOYED, async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'The end', PASSPHRASE)
     const guest = await device()

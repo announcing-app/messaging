@@ -31,6 +31,7 @@
   import { showUnread } from '../lib/notifications.ts'
   import { watchPresence } from '../lib/presence.ts'
   import { fetchIcon, iconUrl } from '../lib/profile.ts'
+  import { isOutdated, refresh } from '../lib/refresh.ts'
   import { openConnection } from '../lib/socket.ts'
   import { applyHello, applyHistory, applyMessage, unreadAfter } from '../lib/timeline.ts'
   import { m } from '../paraglide/messages.js'
@@ -152,6 +153,7 @@
   const BOTTOM_SLACK = 40
   const OLDER_TRIGGER = 300
   const INPUT_MAX_HEIGHT = 160
+  const QUIET_MOMENT = 15_000
   const COUNTER_FROM = MESSAGE_TEXT_MAX_LENGTH - 200
 
   const timeFormat = new Intl.DateTimeFormat(getLocale(), { hour: 'numeric', minute: '2-digit' })
@@ -196,10 +198,12 @@
   let notice = $state<string>()
   let viewed = $state.raw<{ picture: Picture, label: string }>()
   let entry: Prepared<AuthOptionsResponse> | undefined
+  let outdated = false
   const presence = watchPresence(settle)
 
   const count = $derived(textLength(draft.normalize('NFC').replace(/\r\n?/g, '\n').trim()))
   const sendable = $derived(count > 0 && count <= MESSAGE_TEXT_MAX_LENGTH)
+  const alone = $derived(members.filter(member => member.status === 'active').length === 1)
 
   function grouped(message: ChatMessage): ReactionGroup[] {
     const groups: ReactionGroup[] = []
@@ -478,8 +482,15 @@
       onRole(me.admin)
   }
 
+  function moveOn() {
+    const idle = visible && !hidden && atBottom && !menu && !viewed && draft === '' && outgoing.length === 0
+    if (outdated && idle && presence.untouchedFor() > QUIET_MOMENT)
+      refresh()
+  }
+
   async function handle(frame: ServerFrame) {
     if (frame.t === 'hello') {
+      outdated = isOutdated(frame.build)
       await Promise.all([
         reveal(frame.messages),
         revealNames(frame.members),
@@ -520,6 +531,7 @@
       else if (fresh || stick)
         toBottom()
       settle()
+      moveOn()
       return
     }
     if (frame.t === 'room')
@@ -837,7 +849,11 @@
   onMount(() => {
     const viewport = window.visualViewport
     let closed = false
-    const seen = () => visible = document.visibilityState === 'visible'
+    const seen = () => {
+      visible = document.visibilityState === 'visible'
+      moveOn()
+    }
+    const rounds = setInterval(moveOn, QUIET_MOMENT)
 
     void loadMasterKey().then((stored) => {
       if (closed || !stored)
@@ -860,6 +876,7 @@
 
     return () => {
       closed = true
+      clearInterval(rounds)
       presence.stop()
       connection?.close()
       for (const userId of [
@@ -913,7 +930,14 @@
       {#if !timeline}
         <p class='note' data-testid='chat-loading'>{m.loading()}</p>
       {:else if rows.length === 0}
-        <p class='note' data-testid='chat-empty'>{m.chat_empty()}</p>
+        <div class='note' data-testid='chat-empty'>
+          {#if alone && session.admin}
+            <p>{m.chat_alone()}</p>
+            <button type='button' class='secondary' data-testid='invite-people' onclick={onAdmin}>{m.chat_invite()}</button>
+          {:else}
+            <p>{m.chat_empty()}</p>
+          {/if}
+        </div>
       {:else}
         {#if loadingOlder}
           <p class='note'>{m.loading()}</p>
@@ -1222,6 +1246,10 @@
     text-align: center;
   }
 
+  .note button {
+    margin: 0.75rem auto 0;
+  }
+
   .mark {
     display: flex;
     gap: 0.75rem;
@@ -1314,8 +1342,8 @@
   }
 
   .mine .bubble {
-    background: var(--color-own-message);
-    color: var(--color-on-accent);
+    background: var(--color-fill);
+    color: var(--color-on-fill);
   }
 
   .bubble a {
@@ -1471,8 +1499,8 @@
     min-width: 1.25rem;
     padding: 0 0.375rem;
     border-radius: 0.625rem;
-    background: var(--color-accent);
-    color: var(--color-on-accent);
+    background: var(--color-fill);
+    color: var(--color-on-fill);
     font-size: 0.75rem;
   }
 

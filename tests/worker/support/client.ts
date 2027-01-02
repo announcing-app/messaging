@@ -30,6 +30,8 @@ export const WRAPPED_KEY: WrappedKey = {
   keyVersion: 1,
   data: 'k'.repeat(80),
 }
+export const SEALED_NAME = 's'.repeat(254)
+export const NO_LINKS = { terms: null, privacy: null }
 
 export function roomOrigin(roomId: string): string {
   return `http://${roomId}.${BASE_HOST}`
@@ -128,6 +130,7 @@ export async function setUp(browser: Browser, authenticator: SoftAuthenticator, 
     setupToken: room.setupToken,
     credential,
     wrappedKey: WRAPPED_KEY,
+    name: SEALED_NAME,
   })
 }
 
@@ -155,7 +158,6 @@ export async function addPasskey(browser: Browser, authenticator: SoftAuthentica
   return await browser.post<PasskeysResponse>(`${origin}/api/room/passkeys/finish`, { credential, wrappedKey })
 }
 
-export const SEALED_NAME = 's'.repeat(254)
 export const SEALED_PASSPHRASE = 'p'.repeat(574)
 
 export interface TestInvite {

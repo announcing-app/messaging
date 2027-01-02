@@ -40,7 +40,10 @@ export default defineConfig(({ mode }) => {
         : [],
       workersDev: false,
       previewUrls: false,
-      observability: { enabled: true },
+      observability: {
+        enabled: true,
+        logs: { invocationLogs: false },
+      },
       env: {
         BASE_DOMAIN: bindings.text(baseDomain),
         DB: bindings.d1(deployed

@@ -1,4 +1,4 @@
-import type { AdminState } from '../../src/shared/api.ts'
+import type { AdminState, SiteResponse } from '../../src/shared/api.ts'
 import type { OperatorCommand, OperatorResult, RoomReport } from '../../src/shared/operator.ts'
 import { runInDurableObject } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
@@ -14,6 +14,7 @@ import {
   invite,
   messageId,
   newImage,
+  NO_LINKS,
   openRoom,
   operate,
   roomOrigin,
@@ -74,6 +75,7 @@ describe('the commands of the operator', () => {
         roomsPerAddress: 10,
         challenge: false,
         alerts: false,
+        legal: NO_LINKS,
       },
     })
   })
@@ -169,6 +171,42 @@ describe('the commands of the operator', () => {
       error: expect.stringContaining('did not accept') as string,
     })
     expect(await operate({ do: 'alerts', url: null })).toEqual({ ok: true, value: null })
+  })
+
+  it('link to the terms of use and the privacy policy, everywhere at once', async () => {
+    const { owner, roomId } = await room()
+    const shown = async () => [
+      (await owner.get<SiteResponse>(`${BASE_ORIGIN}/api/site`)).body,
+      (await owner.site(roomId)).body,
+      (await new Browser().site(roomId)).body,
+    ].map(site => 'legal' in site && site.legal)
+    const both = { terms: 'https://example.org/terms', privacy: 'https://example.org/privacy' }
+    expect(await operate({ do: 'legal', links: both })).toEqual({ ok: true, value: null })
+    expect(await shown()).toEqual([both, both, both])
+    expect(await operate({ do: 'status' })).toMatchObject({
+      value: { legal: both },
+    })
+
+    for (const terms of [
+      'http://example.org/',
+      'javascript:alert(1)',
+      '',
+      7 as unknown as string,
+    ]) {
+      expect((await operate({
+        do: 'legal',
+        links: { terms, privacy: null },
+      })).ok, String(terms)).toBe(false)
+    }
+    expect((await operate('{"do":"legal"}')).ok).toBe(false)
+    expect((await operate('{"do":"legal","links":{"terms":"https://example.org/"}}')).ok).toBe(false)
+    expect(await shown()).toEqual([both, both, both])
+
+    const one = { terms: null, privacy: both.privacy }
+    await operate({ do: 'legal', links: one })
+    expect(await shown()).toEqual([one, one, one])
+    await operate({ do: 'legal', links: NO_LINKS })
+    expect(await shown()).toEqual([NO_LINKS, NO_LINKS, NO_LINKS])
   })
 
   it('refuse what they do not understand', async () => {

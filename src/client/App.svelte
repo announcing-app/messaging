@@ -45,11 +45,11 @@
     {#if wayOut && (value.kind === 'base' || (value.kind === 'room' && !value.session))}
       <OpenInBrowser way={wayOut} onContinue={() => wayOut = undefined} />
     {:else if value.kind === 'base'}
-      <Base location={value.location} terms={value.creation} />
+      <Base location={value.location} terms={value.creation} legal={value.legal} />
     {:else if value.kind === 'room'}
-      <Room roomId={value.roomId} session={value.session} />
+      <Room roomId={value.roomId} session={value.session} legal={value.legal} />
     {:else}
-      <p class='status' data-testid='not-found'>{m.not_found()}</p>
+      <h1 class='status' data-testid='not-found'>{m.not_found()}</h1>
     {/if}
   {:catch}
     <p class='status' role='alert' data-testid='load-failed'>{m.load_failed()}</p>
@@ -68,6 +68,8 @@
 
   .status {
     margin: 0;
+    font-size: 1rem;
+    font-weight: normal;
     color: var(--color-text-muted);
     text-align: center;
   }

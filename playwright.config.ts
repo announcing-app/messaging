@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { defineConfig, devices } from '@playwright/test'
 import { LOCAL_DATABASE_ID } from './src/shared/local.ts'
-import { LOCAL_PORT, site } from './tests/e2e/support/site.ts'
+import { DEPLOYED, LOCAL_PORT, site } from './tests/e2e/support/site.ts'
 
 const ci = Boolean(process.env.CI)
 
@@ -31,6 +31,9 @@ export default defineConfig({
   testDir: './tests/e2e',
   globalSetup: './tests/e2e/support/setup.ts',
   fullyParallel: true,
+  grep: site.external && !process.env.E2E_ALL
+    ? new RegExp(DEPLOYED.tag)
+    : undefined,
   forbidOnly: ci,
   retries: ci
     ? 1

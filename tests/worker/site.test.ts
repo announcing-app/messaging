@@ -9,6 +9,7 @@ describe('gET /api/site', () => {
       kind: 'base',
       location: 'apac',
       creation: { code: false, challenge: null },
+      legal: { terms: null, privacy: null },
     })
   })
 

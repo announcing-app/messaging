@@ -1,5 +1,5 @@
 <script lang='ts'>
-  import type { RoomSession } from '../../shared/api.ts'
+  import type { LegalLinks, RoomSession } from '../../shared/api.ts'
   import type { CloseReason } from '../../shared/chat.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import { onDestroy, onMount, untrack } from 'svelte'
@@ -21,7 +21,7 @@
   import Settings from './Settings.svelte'
   import Setup from './Setup.svelte'
 
-  const props: { roomId: string, session: RoomSession | null } = $props()
+  const props: { roomId: string, session: RoomSession | null, legal: LegalLinks } = $props()
 
   untrack(() => speakFor(props.roomId, () => location.reload()))
 
@@ -157,6 +157,7 @@
     <Settings
       roomId={props.roomId}
       userId={session.userId}
+      legal={props.legal}
       {notifications}
       {showSteps}
       onNotifications={value => notifications = value}
@@ -197,11 +198,11 @@
     {/snippet}
   </Chat>
 {:else if farewell === 'left'}
-  <p data-testid='left'>{m.left_body()}</p>
+  <h1 data-testid='left'>{m.left_body()}</h1>
 {:else if farewell === 'deleted'}
-  <p data-testid='deleted'>{m.deleted_body()}</p>
+  <h1 data-testid='deleted'>{m.deleted_body()}</h1>
 {:else if inviteSecret && !session}
-  <Join roomId={props.roomId} secret={inviteSecret} onDone={entered} />
+  <Join roomId={props.roomId} secret={inviteSecret} legal={props.legal} onDone={entered} />
 {:else if setupToken && !session}
   <Setup roomId={props.roomId} {setupToken} onDone={entered} />
 {:else}
@@ -209,9 +210,12 @@
 {/if}
 
 <style>
+  h1,
   p {
     margin: 0;
     color: var(--color-text-muted);
+    font-size: 1rem;
+    font-weight: normal;
     text-align: center;
   }
 </style>

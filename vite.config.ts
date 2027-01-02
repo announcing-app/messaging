@@ -6,6 +6,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 import { baseDomainFor } from './src/shared/local.ts'
 
+process.env.BUILD_ID ??= Date.now().toString(36)
+
 const stateDir = process.env.LOCAL_STATE_DIR
 const persistState = stateDir
   ? { path: stateDir }
@@ -73,6 +75,9 @@ function translations() {
 }
 
 export default defineConfig(({ command, mode }) => ({
+  define: {
+    __BUILD__: JSON.stringify(process.env.BUILD_ID),
+  },
   plugins: [
     translations(),
     svelte(),

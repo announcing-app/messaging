@@ -36,6 +36,10 @@
   "base_create_challenge_missing": "The check that you are a person could not be loaded. Check your connection and reload the page.",
   "base_create_address_limit": "No more rooms can be created from your network today. Try again tomorrow.",
   "base_create_day_limit": "No more rooms can be created today. Try again tomorrow.",
+  "setup_room_title": "Set up your room",
+  "setup_name_label": "Your name",
+  "setup_name_note": "The members of the room see it. It is encrypted, so the server cannot read it.",
+  "setup_name_invalid": "Enter your name with up to {max} characters.",
   "setup_title": "Create your passkey",
   "setup_body": "You enter this room with a passkey saved on your device. There is no password. The passkey is saved under the room's name.",
   "setup_warning": "If you lose every passkey for this room, nobody can recover it for you.",
@@ -251,5 +255,11 @@
   "embedded_body": "This page is open inside another app, where passkeys may not work. Open it in Safari or Chrome instead.",
   "embedded_open": "Open in the browser",
   "embedded_manual": "Choose “Open in Safari” or “Open in browser” from the menu of this screen. If there is none, copy the link and paste it into Safari.",
-  "embedded_continue": "Continue here"
+  "embedded_continue": "Continue here",
+  "legal_terms": "Terms of use",
+  "legal_privacy": "Privacy policy",
+  "legal_accept_create": "By creating a room, you accept the terms of use.",
+  "legal_accept_join": "By joining, you accept the terms of use.",
+  "chat_alone": "Nobody else is here yet.",
+  "chat_invite": "Invite people"
 }

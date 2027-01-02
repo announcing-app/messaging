@@ -155,7 +155,7 @@ describe('telling members about a message', () => {
     expect(pushes(own.endpoint)[0]!.notification.data.sender!.userId).toBe(quiet.userId)
     await write(owner)
     await vi.waitFor(() => expect(service.received(own.endpoint)).toHaveLength(2))
-    expect(pushes(own.endpoint)[1]!.notification.data.sender).toEqual({ userId: ownerId, name: null, displayName: null })
+    expect(pushes(own.endpoint)[1]!.notification.data.sender).toEqual({ userId: ownerId, name: SEALED_NAME, displayName: null })
     expect(service.received(phone.endpoint)).toHaveLength(2)
     expect(service.problems).toEqual([])
   })

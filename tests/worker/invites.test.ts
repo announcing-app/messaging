@@ -13,6 +13,7 @@ import {
   invite,
   join,
   newInvite,
+  NO_LINKS,
   openInvite,
   openRoom,
   roomOrigin,
@@ -67,7 +68,7 @@ describe('the admin area', () => {
     expect(before.body.members).toEqual([
       {
         userId: before.body.userId,
-        name: null,
+        name: SEALED_NAME,
         admin: true,
         status: 'active',
         invite: null,
@@ -207,7 +208,12 @@ describe('inviting a member', () => {
     const session = { userId: created.userId, admin: false, roomName: 'Climbing club' }
     expect(finished.body).toEqual({ session })
     expect(finished.setCookie[0]).toMatch(/^__Host-pass=[\w-]{43}; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Strict$/)
-    expect((await guest.site(roomId)).body).toEqual({ kind: 'room', roomId, session })
+    expect((await guest.site(roomId)).body).toEqual({
+      kind: 'room',
+      roomId,
+      session,
+      legal: NO_LINKS,
+    })
 
     const again = await enter(new Browser(), authenticator, roomId)
     expect(again.body).toEqual({ session, wrappedKey })

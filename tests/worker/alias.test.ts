@@ -15,6 +15,7 @@ import {
   enter,
   invite,
   join,
+  NO_LINKS,
   openRoom,
   operate,
   roomOrigin,
@@ -61,7 +62,12 @@ describe('a room with an address of its own', () => {
       body: { error: 'room_not_found' },
     })
 
-    expect((await owner.site('lunch-club')).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await owner.site('lunch-club')).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
     const entered = await enter(owner, authenticator, 'lunch-club')
     expect(entered.status).toBe(200)
     expect(entered.body.session.admin).toBe(true)
@@ -119,7 +125,12 @@ describe('a room with an address of its own', () => {
       status: 404,
       body: { kind: 'none' },
     })
-    expect((await owner.site(roomId)).body).toEqual({ kind: 'room', roomId, session: null })
+    expect((await owner.site(roomId)).body).toEqual({
+      kind: 'room',
+      roomId,
+      session: null,
+      legal: NO_LINKS,
+    })
   })
 
   it('keeps its entry passes when the same address is set again', async () => {

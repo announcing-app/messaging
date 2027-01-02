@@ -1,6 +1,6 @@
 import { expect, test } from './support/fixtures.ts'
 import { answerPassphrase, createRoom, hasRoomKey, horizontalOverflow, inviteMember, join, openAdmin, openMember, openRoomWithPassphrase, reinvite } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 const PASSPHRASE = 'correct horse battery'
 
@@ -36,7 +36,7 @@ test.describe('managing members', () => {
     expect(await horizontalOverflow(admin.page)).toBe(0)
     await admin.page.getByTestId('member-back').click()
 
-    await openMember(admin.page, 'No username')
+    await openMember(admin.page, 'Owner')
     await expect(admin.page.getByTestId('reinvite')).toHaveCount(0)
     await expect(admin.page.getByTestId('suspend')).toHaveCount(0)
     await admin.page.getByTestId('rename-input').fill('Kenji')
@@ -99,7 +99,7 @@ test.describe('managing members', () => {
     await join(guest, await inviteMember(admin.page, 'Hanako'), PASSPHRASE)
     await expect(admin.page.getByTestId('lone-admin')).toContainText('You are the only admin')
 
-    await openMember(admin.page, 'No username')
+    await openMember(admin.page, 'Owner')
     await admin.page.getByTestId('remove-admin').click()
     await expect(admin.page.getByTestId('notice')).toContainText('A room needs at least one admin')
     await admin.page.getByTestId('member-back').click()
@@ -111,7 +111,7 @@ test.describe('managing members', () => {
     await expect(admin.page.getByTestId('lone-admin')).toHaveCount(0)
     await expect(admin.page.getByTestId('member').filter({ hasText: 'Hanako' })).toContainText('Admin')
 
-    await openMember(admin.page, 'No username')
+    await openMember(admin.page, 'Owner')
     await admin.page.getByTestId('remove-admin').click()
     await expect(admin.page.getByTestId('home')).toBeVisible()
     await expect(admin.page.getByTestId('open-admin')).toHaveCount(0)
@@ -222,7 +222,7 @@ test.describe('the name of the room', () => {
         { userName: 'Lunch', userDisplayName: 'Lunch' },
       ])
     }
-    await expect(guest.page.getByTestId('system-message').last()).toHaveText('A member renamed this room.')
+    await expect(guest.page.getByTestId('system-message').last()).toHaveText('Owner renamed this room.')
 
     guest.authenticator.signalUserDetails(site.rpId, guest.authenticator.credentials()[0]!.userHandle, 'Luhcn', 'Luhcn')
     await away.page.goto(room.url)
@@ -235,7 +235,7 @@ test.describe('the name of the room', () => {
 })
 
 test.describe('signed-in devices', () => {
-  test('a member signs out another device, and an admin signs out a member\'s device', async ({ device }) => {
+  test('a member signs out another device, and an admin signs out a member\'s device', DEPLOYED, async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Devices', PASSPHRASE)
     const phone = await device()
@@ -272,14 +272,14 @@ test.describe('signed-in devices', () => {
     expect(phone.authenticator.signals).toEqual([])
 
     await admin.page.getByTestId('member-back').click()
-    await openMember(admin.page, 'No username')
+    await openMember(admin.page, 'Owner')
     await expect(admin.page.getByTestId('device')).toHaveCount(1)
     await expect(admin.page.getByTestId('device')).toContainText('This device')
   })
 })
 
 test.describe('leaving', () => {
-  test('a member leaves after confirming with a passkey', async ({ device }) => {
+  test('a member leaves after confirming with a passkey', DEPLOYED, async ({ device }) => {
     const admin = await device()
     const room = await openRoomWithPassphrase(admin, 'Goodbye', PASSPHRASE)
     const guest = await device({

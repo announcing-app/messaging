@@ -342,7 +342,7 @@
   }
 
   .cell.chosen::after {
-    background: var(--color-accent);
+    background: var(--color-fill);
     content: '✓';
   }
 

@@ -36,6 +36,10 @@
   "base_create_challenge_missing": "人による操作かどうかを確認する画面を読み込めませんでした。通信状況を確認して、ページを読み込み直してください。",
   "base_create_address_limit": "この回線から今日作れる Room の数に達しました。明日、もう一度お試しください。",
   "base_create_day_limit": "今日作れる Room の数に達しました。明日、もう一度お試しください。",
+  "setup_room_title": "Room を準備する",
+  "setup_name_label": "あなたの名前",
+  "setup_name_note": "この Room のメンバーに表示されます。暗号化されるので、サーバーからは読めません。",
+  "setup_name_invalid": "あなたの名前を {max} 文字以内で入力してください。",
   "setup_title": "パスキーを作る",
   "setup_body": "この Room には、端末に保存したパスキーで入ります。パスワードはありません。パスキーは Room 名で保存されます。",
   "setup_warning": "この Room のパスキーをすべて失うと、誰にも復旧できません。",
@@ -251,5 +255,11 @@
   "embedded_body": "いまは、アプリの中の画面で開いています。ここではパスキーを使えないことがあるので、Safari か Chrome で開き直してください。",
   "embedded_open": "ブラウザで開く",
   "embedded_manual": "画面のメニューから「Safari で開く」か「ブラウザで開く」を選んでください。見つからないときは、リンクをコピーして Safari に貼り付けてください。",
-  "embedded_continue": "このまま続ける"
+  "embedded_continue": "このまま続ける",
+  "legal_terms": "利用規約",
+  "legal_privacy": "プライバシーポリシー",
+  "legal_accept_create": "Room を作ると、利用規約に同意したことになります。",
+  "legal_accept_join": "参加すると、利用規約に同意したことになります。",
+  "chat_alone": "まだ、ほかに誰もいません。",
+  "chat_invite": "招待する"
 }

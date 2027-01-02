@@ -17,6 +17,7 @@ import type {
 import type { CreatedPasskey } from './passkey.ts'
 import { decodeUserHandle, encodeUserHandle } from '../../shared/handle.ts'
 import { createMasterKey, unwrapMasterKey, unwrapMasterKeyBytes, wrapMasterKey } from '../crypto/master.ts'
+import { sealText } from '../crypto/sealed.ts'
 import { errorCode, get, post } from './api.ts'
 import { clearMasterKey, saveMasterKey } from './keystore.ts'
 import { createPasskey, localRequest, usePasskey } from './passkey.ts'
@@ -107,12 +108,15 @@ export async function finishSetup(input: {
   setup: SetupOptionsResponse
   created: CreatedPasskey
   keyMaterial: ArrayBuffer
+  name: string
 }): Promise<RoomSession> {
-  const { key, wrapped } = await createMasterKey(input.keyMaterial, { roomId: input.roomId, userId: input.setup.userId })
+  const { roomId, setup: { userId } } = input
+  const { key, wrapped } = await createMasterKey(input.keyMaterial, { roomId, userId })
   const body: SetupFinishRequest = {
     setupToken: input.setupToken,
     credential: input.created.credential,
     wrappedKey: wrapped,
+    name: await sealText(key, { purpose: 'username', roomId, id: userId }, input.name),
   }
   const { session } = await post<SetupFinishResponse>('/api/room/setup/finish', body)
   await saveMasterKey({ key, keyVersion: wrapped.keyVersion })

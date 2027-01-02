@@ -27,9 +27,14 @@ export interface CreationTerms {
   challenge: string | null
 }
 
+export interface LegalLinks {
+  terms: string | null
+  privacy: string | null
+}
+
 export type SiteResponse =
-  | { kind: 'base', location: RoomLocation, creation: CreationTerms }
-  | { kind: 'room', roomId: string, session: RoomSession | null }
+  | { kind: 'base', location: RoomLocation, creation: CreationTerms, legal: LegalLinks }
+  | { kind: 'room', roomId: string, session: RoomSession | null, legal: LegalLinks }
   | { kind: 'moved', origin: string }
   | { kind: 'none' }
 
@@ -116,6 +121,7 @@ export interface SetupFinishRequest {
   setupToken: string
   credential: RegistrationJSON
   wrappedKey: WrappedKey
+  name: string
 }
 
 export interface SetupFinishResponse {

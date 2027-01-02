@@ -1,3 +1,4 @@
+import type { LegalLinks } from '../shared/api.ts'
 import type { CreationMode } from '../shared/operator.ts'
 import { CREATION_MODES } from '../shared/operator.ts'
 
@@ -15,9 +16,10 @@ export interface Settings {
   roomsPerAddress: number
   challenge: ChallengeKeys | null
   alerts: string | null
+  legal: LegalLinks
 }
 
-export type SettingName = 'creation' | 'rooms_per_day' | 'rooms_per_address' | 'challenge' | 'alerts'
+export type SettingName = 'creation' | 'rooms_per_day' | 'rooms_per_address' | 'challenge' | 'alerts' | 'terms' | 'privacy'
 
 export async function readSettings(db: D1Database): Promise<Settings> {
   const { results } = await db.prepare('SELECT name, value FROM settings').all<{ name: SettingName, value: string }>()
@@ -31,6 +33,10 @@ export async function readSettings(db: D1Database): Promise<Settings> {
       ? null
       : JSON.parse(challenge) as ChallengeKeys,
     alerts: values.get('alerts') ?? null,
+    legal: {
+      terms: values.get('terms') ?? null,
+      privacy: values.get('privacy') ?? null,
+    },
   }
 }
 

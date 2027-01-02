@@ -2,6 +2,7 @@ import process from 'node:process'
 import { LOCAL_BASE_DOMAIN } from '../../../src/shared/local.ts'
 
 export const LOCAL_PORT = 4173
+export const DEPLOYED = { tag: '@deployed' }
 
 const external = process.env.E2E_BASE_ORIGIN
 const base = new URL(external ?? `http://${LOCAL_BASE_DOMAIN}:${LOCAL_PORT}`)

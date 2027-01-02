@@ -36,6 +36,10 @@ function isCount(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
 }
 
+function isAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('https://') && URL.canParse(value)
+}
+
 function inRoom(act: (context: OperatorContext, entry: DirectoryEntry, stub: DurableObjectStub<Room>, input: Input) => Promise<OperatorResult>): Handler {
   return async (context, input) => {
     const entry = typeof input.room === 'string'
@@ -60,6 +64,7 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
       roomsPerAddress: settings.roomsPerAddress,
       challenge: settings.challenge !== null,
       alerts: settings.alerts !== null,
+      legal: settings.legal,
     } satisfies ServiceReport)
   },
 
@@ -161,8 +166,16 @@ const HANDLERS: Record<OperatorCommand['do'], Handler> = {
     return done()
   },
 
+  legal: async ({ db }, { links }) => {
+    if (!isObject(links) || [links.terms, links.privacy].some(link => link !== null && !isAddress(link)))
+      return refuse('The documents need an https address.')
+    await writeSetting(db, 'terms', links.terms as string | null)
+    await writeSetting(db, 'privacy', links.privacy as string | null)
+    return done()
+  },
+
   alerts: async ({ db, domain }, { url }) => {
-    if (url !== null && !(typeof url === 'string' && url.startsWith('https://') && URL.canParse(url)))
+    if (url !== null && !isAddress(url))
       return refuse('Alerts can only go to an https address.')
     await writeSetting(db, 'alerts', url)
     if (url !== null && !await alertOperator(url, `${domain}: alerts will arrive here.`))

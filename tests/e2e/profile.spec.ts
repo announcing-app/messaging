@@ -54,8 +54,8 @@ test.describe('profile', () => {
 
     await sendMessage(admin.page, 'Hello')
     await sendMessage(member.page, 'Hi')
-    await expect(member.page.getByTestId('message-sender')).toHaveText('No username')
-    await expect(member.page.getByTestId('avatar')).toHaveText('?')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('Owner')
+    await expect(member.page.getByTestId('avatar')).toHaveText('O')
     await expect(admin.page.getByTestId('message-sender')).toHaveText('Hana')
     await expect(admin.page.getByTestId('avatar')).toHaveText('H')
     await expect(admin.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveCount(0)
@@ -104,7 +104,7 @@ test.describe('profile', () => {
     await expect(profile.locator('img[data-testid="avatar"]')).toBeVisible()
 
     await member.page.reload()
-    await expect(member.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveText('?')
+    await expect(member.page.getByTestId('message').filter({ hasText: 'Hello' }).getByTestId('avatar')).toHaveText('O')
     await openSettings(member.page)
     await expect(member.page.getByTestId('display-name')).toHaveValue('Yamada Hanako')
     await expect(profile.locator('img[data-testid="avatar"]')).toBeVisible()
@@ -128,7 +128,7 @@ test.describe('profile', () => {
     expect(sent.filter(entry => /Yamada|Hanako/.test(entry))).toEqual([])
   })
 
-  test('the owner, who has no username, sets a display name', async ({ device }) => {
+  test('the owner replaces the name given at the start with a display name', async ({ device }) => {
     const admin = await device()
     await openRoomWithPassphrase(admin, 'Named', PASSPHRASE)
     const link = await inviteMember(admin.page, 'Hana')
@@ -136,10 +136,10 @@ test.describe('profile', () => {
     const member = await device()
     await join(member, link, PASSPHRASE)
     await sendMessage(admin.page, 'Welcome')
-    await expect(member.page.getByTestId('message-sender')).toHaveText('No username')
+    await expect(member.page.getByTestId('message-sender')).toHaveText('Owner')
 
     await openSettings(admin.page)
-    await expect(admin.page.getByTestId('profile').getByTestId('avatar')).toHaveText('?')
+    await expect(admin.page.getByTestId('profile').getByTestId('avatar')).toHaveText('O')
     await admin.page.getByTestId('display-name').fill('\u9234\u6728')
     await admin.page.getByTestId('display-name').press('Enter')
     await expect(admin.page.getByTestId('profile-saved')).toBeVisible()

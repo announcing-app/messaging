@@ -1,5 +1,5 @@
 <script lang='ts'>
-  import type { ApiErrorCode, CreateRoomRequest, CreateRoomResponse, CreationTerms } from '../../shared/api.ts'
+  import type { ApiErrorCode, CreateRoomRequest, CreateRoomResponse, CreationTerms, LegalLinks } from '../../shared/api.ts'
   import type { RoomLocation } from '../../shared/location.ts'
   import type { Challenge } from '../lib/turnstile.ts'
   import { untrack } from 'svelte'
@@ -12,9 +12,10 @@
   import { showChallenge } from '../lib/turnstile.ts'
   import { m } from '../paraglide/messages.js'
   import { fetchSite, roomUrl } from '../site.ts'
+  import Legal from './Legal.svelte'
   import Notice from './Notice.svelte'
 
-  const props: { location: RoomLocation, terms: CreationTerms } = $props()
+  const props: { location: RoomLocation, terms: CreationTerms, legal: LegalLinks } = $props()
 
   const CODE_PREFIX = '#code='
 
@@ -213,9 +214,14 @@
       {:else if createMessage}
         <Notice>{createMessage}</Notice>
       {/if}
+      {#if props.legal.terms}
+        <p class='note' data-testid='accept-terms'>{m.legal_accept_create()}</p>
+      {/if}
       <button type='submit' data-testid='create-room' disabled={busy || !available || !validName || !admitted}>{m.base_create_button()}</button>
     </form>
   </section>
+
+  <Legal links={props.legal} />
 </div>
 
 <style>

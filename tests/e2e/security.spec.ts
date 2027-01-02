@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './support/fixtures.ts'
 import { openRoom } from './support/flows.ts'
-import { site } from './support/site.ts'
+import { DEPLOYED, site } from './support/site.ts'
 
 const TURNSTILE = 'https://challenges.cloudflare.com'
 
@@ -18,7 +18,7 @@ async function policyOf(page: Page, url: string): Promise<Map<string, string>> {
 }
 
 test.describe('a page', () => {
-  test('runs only our own scripts in a room, and Turnstile on the base domain', async ({ device }) => {
+  test('runs only our own scripts in a room, and Turnstile on the base domain', DEPLOYED, async ({ device }) => {
     const owner = await device()
     const room = await openRoom(owner, 'Strict')
     const inRoom = await policyOf(owner.page, room.url)
@@ -45,7 +45,7 @@ test.describe('a page', () => {
     expect((await next).url()).toBe(`${site.base.replace('http:', 'https:')}/?openExternalBrowser=1`)
   })
 
-  test('keeps what was slipped into a room from running and from calling out', async ({ device, blocked }) => {
+  test('keeps what was slipped into a room from running and from calling out', DEPLOYED, async ({ device, blocked }) => {
     const owner = await device()
     await openRoom(owner, 'Slipped in')
     const { page } = owner

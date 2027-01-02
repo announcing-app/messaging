@@ -1,5 +1,5 @@
 <script lang='ts'>
-  import type { AddPasskeyOptionsResponse, PasskeysResponse, PassSummary } from '../../shared/api.ts'
+  import type { AddPasskeyOptionsResponse, LegalLinks, PasskeysResponse, PassSummary } from '../../shared/api.ts'
   import type { NotificationState } from '../lib/notifications.ts'
   import type { CreatedPasskey } from '../lib/passkey.ts'
   import { onDestroy, onMount } from 'svelte'
@@ -12,13 +12,15 @@
   import Devices from './Devices.svelte'
   import HomeScreen from './HomeScreen.svelte'
   import Leave from './Leave.svelte'
+  import Legal from './Legal.svelte'
   import Notice from './Notice.svelte'
   import Notifications from './Notifications.svelte'
   import Profile from './Profile.svelte'
 
-  const { roomId, userId, notifications, showSteps, onNotifications, onBack, onLeft }: {
+  const { roomId, userId, legal, notifications, showSteps, onNotifications, onBack, onLeft }: {
     roomId: string
     userId: string
+    legal: LegalLinks
     notifications: NotificationState | undefined
     showSteps: boolean
     onNotifications: (value: NotificationState) => void
@@ -211,6 +213,7 @@
   {/if}
 
   <Leave {roomId} {userId} {onLeft} />
+  <Legal links={legal} />
 </div>
 
 <style>

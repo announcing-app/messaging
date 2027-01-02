@@ -20,6 +20,7 @@ function message(seq: number, rev = seq, sender = 'a'): ChatMessage {
 function hello(input: { rev: number, reset: boolean, messages: ChatMessage[], more?: boolean }): Extract<ServerFrame, { t: 'hello' }> {
   return {
     t: 'hello',
+    build: 'test',
     userId: 'me',
     roomName: 'Lunch',
     readSeq: 0,
